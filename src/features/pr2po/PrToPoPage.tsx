@@ -81,6 +81,17 @@ export const STAGES: Stage[] = [
 const STAGE_COLS = ["#1c3f6e", "#2a5c8f", "#0E7490", "#0f8a7a", "#B8893C", "#c99a3a", "#1BAF7A", "#0f8a5f"];
 
 /** Project / Non-project from SAP account assignment codes (PR lines' Knttp, else QMS Account_Assignment_Id) */
+/** Project / Non-project by purchasing group, exactly as SAP's own PR tracker reports split them
+ * (ZPR_TRACKER_PROJECT / ZPR_TRACKER_NONPROJECT). Groups in neither list fall back to the
+ * account assignment (KNTTP P / Q = project). */
+export const PROJECT_EKGRP = new Set(["106", "108", "109", "110", "111", "113", "114", "115", "202"]);
+export const NONPROJECT_EKGRP = new Set(["100", "102", "103", "104", "105", "107", "200", "203", "207", "208", "300", "301", "302", "400", "500", "600"]);
+const acctByGroup = (...groups: unknown[]): Journey["acct"] => {
+  const gs = groups.map(g => String(g ?? "").trim()).filter(Boolean);
+  if (gs.some(g => PROJECT_EKGRP.has(g))) return "Project";
+  if (gs.some(g => NONPROJECT_EKGRP.has(g))) return "Non-project";
+  return "—";
+};
 const acctOf = (...codes: unknown[]): Journey["acct"] => {
   const cs = codes.map(c => String(c ?? "").trim().toUpperCase()).filter(c => c && c !== "NA" && c !== "NULL");
   if (!cs.length) return "—";
@@ -362,7 +373,12 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
       desc: String(v?.Scope || first.Txz01 || "—"),
       plant: String(first.PlantDesc || "—"), project: String(v?.Project_Name || "—"),
       dept: String(first.Eknam || first.Ekgrp || "—"),
-      acct: acctOf(...lines.map(l => l.Knttp)) !== "—" ? acctOf(...lines.map(l => l.Knttp)) : acctOf(v?.Account_Assignment_Id),
+      acct: (() => {
+        const byGrp = acctByGroup(...lines.map(l => l.Ekgrp), ...pos.map(p => p.EKGRP));
+        if (byGrp !== "—") return byGrp;
+        const byK = acctOf(...lines.map(l => l.Knttp));
+        return byK !== "—" ? byK : acctOf(v?.Account_Assignment_Id);
+      })(),
       vendor: String(pos[0]?.NAME1 || v?.Vendor_Name || "—"),
       value: poVal || parseFloat(String(v?.Amount_Including_Tax)) || lineVal,
       m, reached,
@@ -414,8 +430,9 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     const poVal = pos.reduce((s2, p) => s2 + (parseFloat(String(p.NETWR)) || 0), 0);
     const j: Journey = {
       id: epr, origin: "vg",
-      desc: String(v.Scope || "—"), plant: "—", project: String(v.Project_Name || "—"),
-      dept: String(v.PRH_Category_Name || "—"), acct: acctOf(v.Account_Assignment_Id), vendor: String(pos[0]?.NAME1 || v.Vendor_Name || "—"),
+      desc: String(v.Scope || "—"), plant: String(pos[0]?.PLANT_DESC || "—"), project: String(v.Project_Name || "—"),
+      dept: String(pos[0]?.EKNAM || v.PRH_Category_Name || "—"),
+      acct: acctByGroup(...pos.map(p => p.EKGRP)) !== "—" ? acctByGroup(...pos.map(p => p.EKGRP)) : acctOf(v.Account_Assignment_Id), vendor: String(pos[0]?.NAME1 || v.Vendor_Name || "—"),
       value: poVal || parseFloat(String(v.Amount_Including_Tax)) || parseFloat(String(v.PR_Budget)) || 0,
       m, reached, exception: poCancelled(pos) ? "PO Cancelled in SAP" : null,
       stageIdx: 0, done: false,
@@ -467,7 +484,8 @@ function MultiSel({ label, options, value, onChange }: { label: string; options:
 }
 
 /** plant / project of a journey (VG project name, else SAP plant) */
-export const plantOf = (j: Journey): string | null => (j.project !== "—" ? j.project : j.plant !== "—" ? j.plant : null);
+/** SAP plant (T001W-NAME1, as the SAP PR tracker reports show it); QMS project name only when there is no SAP plant */
+export const plantOf = (j: Journey): string | null => (j.plant !== "—" ? j.plant : j.project !== "—" ? j.project : null);
 
 /* ---------------- drill list drawer (click any chart segment) ---------------- */
 export interface ListSel { title: string; sub?: string; rows: { j: Journey; note?: string }[] }
@@ -643,7 +661,7 @@ function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onP
             });
             const months: [string, number][] = [...mm.entries()];
             const stageOf = (j: Journey) => j.exception && !j.done ? j.exception : j.done ? "Completed" : STAGES[Math.min(j.stageIdx, 7)].pend;
-            const projOf = (j: Journey) => (j.project !== "—" ? j.project : j.plant !== "—" ? j.plant : null);
+            const projOf = plantOf;
             const IDLE_BANDS = [["0–7 d", 0, 7], ["8–15 d", 8, 15], ["16–30 d", 16, 30], ["31–60 d", 31, 60], ["> 60 d", 61, 1e9]] as const;
             const idleOf = (j: Journey) => (!j.done && !j.exception && j.pendingSince !== null ? idleDays(j.pendingSince) : null);
             const TAT_BANDS = [["0–7 d", 0, 7], ["8–15 d", 8, 15], ["16–30 d", 16, 30], ["31–60 d", 31, 60], ["> 60 d", 61, 1e9]] as const;
