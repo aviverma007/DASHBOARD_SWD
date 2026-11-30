@@ -155,13 +155,17 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
   });
   const vgByNo = new Map<string, R>();
   const vgByNfa = new Map<string, R>();
+  const vgByZ = new Map<string, R>();
+  const zs = (x: unknown) => String(x ?? "").trim().replace(/^0+/, "");
   data.vg.forEach(v => {
     /* business rule: a Draft NFA has not been submitted yet, so it sits with
        whoever raised it - QMS still reports the first approval level there */
     if (String(v.NFA_Status_Desc || "").trim().toLowerCase() === "draft") v.NFA_Pending_With = "NFA Initiator";
-    if (v.EPR_No) vgByNo.set(String(v.EPR_No), v);
-    [v.NFA_No, v.ENFA_No].forEach(n => { const k = String(n ?? "").trim(); if (k && !vgByNfa.has(k)) vgByNfa.set(k, v); });
+    if (v.EPR_No) { vgByNo.set(String(v.EPR_No), v); vgByZ.set(zs(v.EPR_No), v); }
+    [v.NFA_No, v.ENFA_No].forEach(n => { const k = zs(n); if (k && !vgByNfa.has(k)) vgByNfa.set(k, v); });
   });
+  /* QMS PRs with their own number that name the SAP PR in the Scope ('SAP PR: 8160002814 ...') */
+  data.vg.forEach(v => { const k = String(v.SAP_PR_No ?? ""); if (k && !vgByNo.has(k)) vgByNo.set(k, v); });
 
   // group SAP PR lines to header
   const sapByNo = new Map<string, R[]>();
@@ -337,7 +341,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     const pos = ebelns.map(e => poByNo.get(e)).filter((p): p is R => !!p);
     /* QMS PR / NFA: by the PR number, else by the QMS PR No. / NFA No. SAP keeps on the PO */
     const v = vgByNo.get(banfn)
-      ?? pos.map(p => vgByNo.get(String(p.QMS_PR_NO ?? "").trim()) ?? vgByNfa.get(String(p.ENFA_NO ?? "").trim())).find(Boolean)
+      ?? pos.map(p => (zs(p.QMS_PR_NO) && vgByZ.get(zs(p.QMS_PR_NO))) || (zs(p.ENFA_NO) && vgByNfa.get(zs(p.ENFA_NO))) || undefined).find(Boolean)
       ?? null;
     if (v?.EPR_No) seen.add(String(v.EPR_No));
     // guard against the OData entity duplicating document totals onto
@@ -415,7 +419,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     if (!reached.qms_created) return;
     // Live SAP OData POs carry BANFN, so a QMS journey whose SAP PR is
     // missing from the stale mirror still reaches the PO stages.
-    const pos = poByBanfn.get(epr) ?? [];
+    const pos = poByBanfn.get(epr) ?? poByBanfn.get(String(v.SAP_PR_No ?? "")) ?? [];
     if (pos.length) {
       reached.po_created = true;
       const badats = pos.map(p => pDate(p.BADAT)).filter((x): x is number => x !== null);
