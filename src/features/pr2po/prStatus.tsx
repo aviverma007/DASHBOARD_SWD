@@ -135,6 +135,13 @@ export function buildMatrix(j: Journey): Step[] {
   out.forEach((s, i) => {
     if (s.st === "wait" && !afterRej.has(i) && !rejGroups.has(s.group) && (j.done || stageOfGroup(s.group) < j.stageIdx)) out[i] = { ...s, st: "done" };
   });
+  // rejection reason next to who rejected
+  out.forEach((s, i) => {
+    if (s.st !== "rej") return;
+    const po = s.group.startsWith("PO") ? pos.find(p => s.group.startsWith(`PO ${p.EBELN}`)) : null;
+    const why = String((po ? po.PO_REJECTION : pl?.PrRejection) || "").trim();
+    out[i] = { ...s, who: `${s.who} — reason: ${why || "not entered in SAP"}` };
+  });
   // rework step right after the levels of each rejected document
   [...rejGroups].reverse().forEach(g => {
     const last = out.map(s => s.group).lastIndexOf(g);

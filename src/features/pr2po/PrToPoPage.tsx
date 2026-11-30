@@ -822,22 +822,44 @@ function TrendChart({ rows, onPick }: { rows: Journey[]; onPick?: (monthKey: str
 
 /* ---------------- journey drawer ---------------- */
 /** SAP release levels from /sap/zpr2po: "Name | 03.11.2026 | RELEASED" / "Name | PENDING" */
-function ApprList({ items }: { items: string[] }) {
+function ApprList({ items, creator, doc, reason }: { items: string[]; creator?: string; doc?: "PR" | "PO"; reason?: string }) {
+  /* a rejection stops the release: later levels never ran (not started) and the document
+     goes back to its creator for rework */
+  const rejAt = items.findIndex(a => (a.split("|").pop() || "").trim() === "REJECTED");
+  const rejDate = rejAt >= 0 ? (items[rejAt].split("|").map(x => x.trim())[1] || "").replace(/\./g, "-") : "";
   return (
     <div>
       {items.map((a, i) => {
         const p = a.split("|").map(x => x.trim());
-        const st = p[p.length - 1] || "";
-        const c = st === "RELEASED" ? GREEN : st === "REJECTED" ? RED : "#d68910";
+        const raw = p[p.length - 1] || "";
+        const st = rejAt >= 0 && i > rejAt && raw !== "RELEASED" ? "NOT STARTED" : raw;
+        const c = st === "RELEASED" ? GREEN : st === "REJECTED" ? RED : st === "NOT STARTED" ? "#b9bec7" : "#d68910";
         return (
-          <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "3px 0" }}>
-            <span style={{ width: 22, height: 22, borderRadius: 11, background: c, color: "#fff", display: "grid", placeItems: "center", fontSize: 10.5, fontWeight: 800, flex: "none" }}>L{i + 1}</span>
-            <span style={{ fontWeight: 700 }}>{p[0]}</span>
-            <span style={{ color: c, fontWeight: 700 }}>{st === "PENDING" ? "pending" : st.toLowerCase()}</span>
-            {p.length > 2 && <span style={{ color: "var(--mut)" }}>{p[1].replace(/\./g, "-")}</span>}
+          <div key={i}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "3px 0" }}>
+              <span style={{ width: 22, height: 22, borderRadius: 11, background: c, color: "#fff", display: "grid", placeItems: "center", fontSize: 10.5, fontWeight: 800, flex: "none" }}>L{i + 1}</span>
+              <span style={{ fontWeight: 700, color: st === "NOT STARTED" ? "var(--mut)" : undefined }}>{p[0]}</span>
+              <span style={{ color: st === "NOT STARTED" ? "#8a8f99" : c, fontWeight: 700 }}>{st.toLowerCase()}</span>
+              {p.length > 2 && <span style={{ color: "var(--mut)" }}>{p[1].replace(/\./g, "-")}</span>}
+            </div>
+            {i === rejAt && (
+              <div style={{ margin: "2px 0 4px 30px", padding: "6px 9px", borderRadius: 8, background: "#fdecea", border: "1px solid #f0b7b0", fontSize: 12 }}>
+                <div><b style={{ color: RED }}>Rejection reason:</b>{" "}
+                  {reason ? <span style={{ color: "var(--ink)" }}>{reason}</span>
+                    : <span style={{ color: "var(--mut)" }}>not entered in SAP (no rejection text on the {doc ?? "document"})</span>}</div>
+              </div>
+            )}
           </div>
         );
       })}
+      {rejAt >= 0 && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "4px 0", borderTop: "1px dashed #eadfca", marginTop: 3 }}>
+          <span style={{ width: 22, height: 22, borderRadius: 11, background: "#d68910", color: "#fff", display: "grid", placeItems: "center", fontSize: 10, fontWeight: 800, flex: "none" }}>↺</span>
+          <span style={{ fontWeight: 700 }}>{creator || `${doc ?? "Document"} creator`}</span>
+          <span style={{ color: "#d68910", fontWeight: 700 }}>pending · rework</span>
+          <span style={{ color: "var(--mut)" }}>({doc ?? "document"} creator — change &amp; resubmit{rejDate ? ` · since ${rejDate}` : ""})</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -946,8 +968,8 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
           {j.prLine && ((j.prLine.PrAppr as string[] | undefined) ?? []).length > 0 && (
             <div style={CARD}>
               <h3 style={H3}>SAP PR approvers</h3>
-              <div style={CAP}>PR release strategy · {String(j.prLine.PrDone)} of {String(j.prLine.PrLevels)} levels released{j.prLine.PrRejection ? ` · rejected: ${String(j.prLine.PrRejection)}` : ""}</div>
-              <ApprList items={(j.prLine.PrAppr as string[]) ?? []} />
+              <div style={CAP}>PR release strategy · {String(j.prLine.PrDone)} of {String(j.prLine.PrLevels)} levels released</div>
+              <ApprList items={(j.prLine.PrAppr as string[]) ?? []} doc="PR" creator={String(j.prLine.Ernam || "")} reason={String(j.prLine.PrRejection || "")} />
             </div>
           )}
           {(j.pos ?? []).filter(p => ((p.PO_APPR as string[] | undefined) ?? []).length > 0).map(p => (
@@ -956,8 +978,7 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
               <div style={CAP}>{String(p.NAME1 || "")} · {String(p.PO_LEVELS_DONE)} of {String(p.PO_LEVELS)} levels released
                 {(p.BANFNS as string[] | undefined)?.length ? ` · ${(p.BANFNS as string[]).length} PR${(p.BANFNS as string[]).length > 1 ? "s" : ""} in this PO (${(p.BANFNS as string[]).join(", ")})` : " · no PR"}
                 {p.ENFA_NO ? ` · e-NFA ${String(p.ENFA_NO)}` : ""}{Number(p.GR_VALUE) ? ` · received ${fMoney(Number(p.GR_VALUE))}` : ""}</div>
-              <ApprList items={(p.PO_APPR as string[]) ?? []} />
-              {p.PO_REJECTION ? <div style={{ fontSize: 12, color: RED, marginTop: 4 }}>Rejected: {String(p.PO_REJECTION)}</div> : null}
+              <ApprList items={(p.PO_APPR as string[]) ?? []} doc="PO" creator={String(p.PO_CREATED_BY || "")} reason={String(p.PO_REJECTION || "")} />
             </div>
           ))}
           {j.po && (
