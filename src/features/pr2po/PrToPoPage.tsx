@@ -1826,7 +1826,7 @@ export default function PrToPoPage() {
         </div>
         {<div>
           <div style={BANNER_LBL}>Status</div>
-          <BannerPills items={[["all", "All"], ["flight", "In-flight"], ["done", "Completed"], ["exc", "Exceptions"]] as const}
+          <BannerPills items={[["all", "All"], ["flight", "Pending"], ["done", "Completed"], ["exc", "Rejected"]] as const}
             value={statusF} onChange={k => { setStatusF(k); setStageF(-1); setPage(1); }} />
         </div>}
         <button className="pb-btn" onClick={() => setReportView("sappr2po")}>📄 Reports</button>
