@@ -533,6 +533,59 @@ export const plantOf = (j: Journey): string | null => (j.plant !== "—" ? j.pla
 /* ---------------- drill list drawer (click any chart segment) ---------------- */
 export interface ListSel { title: string; sub?: string; rows: { j: Journey; note?: string }[] }
 
+/* which system a pending PR sits in: SAP PR (stages 0-1), QMS PR (2-3), NFA (4-5), PO (6-7) */
+const SYSTEMS = ["SAP PR", "QMS PR", "NFA", "PO", "Closed"] as const;
+const sysOf = (j: Journey): typeof SYSTEMS[number] =>
+  j.done || j.exception ? "Closed" : (["SAP PR", "SAP PR", "QMS PR", "QMS PR", "NFA", "NFA", "PO", "PO"] as const)[Math.min(j.stageIdx, 7)];
+
+/** every value, grouped under SAP PR / QMS PR / NFA / PO headers with the group total; click any row to drill */
+function GroupBars({ title, js, labelOf, color = TEAL, onPick }: {
+  title: string; js: Journey[]; labelOf: (j: Journey) => string | null; color?: string;
+  onPick: (sys: string, label: string) => void;
+}) {
+  const by = new Map<string, Map<string, number>>();
+  js.forEach(j => {
+    const l = labelOf(j); if (!l) return;
+    const g = sysOf(j);
+    if (!by.has(g)) by.set(g, new Map());
+    by.get(g)!.set(l, (by.get(g)!.get(l) ?? 0) + 1);
+  });
+  if (!by.size) return null;
+  const mx = Math.max(1, ...[...by.values()].flatMap(m => [...m.values()]));
+  const SYS_C: Record<string, string> = { "SAP PR": "#5b4fc4", "QMS PR": "#0e7490", NFA: "#b8893c", PO: "#1f5fbf", Closed: "#8a8f98" };
+  return (
+    <div style={{ background: "#fff", border: "1px solid #eae6da", borderRadius: 10, padding: "10px 13px", marginBottom: 10 }}>
+      <div style={{ fontFamily: "Georgia,serif", fontSize: 13.5, fontWeight: 700, color: "var(--ink)", marginBottom: 5 }}>{title}<span style={{ fontSize: 9.5, color: "var(--mut)", fontWeight: 600 }}> · click a row to drill</span></div>
+      <div style={{ maxHeight: 460, overflowY: "auto" }}>
+        {SYSTEMS.filter(g => by.has(g)).map(g => {
+          const rows = [...by.get(g)!.entries()].sort((a, b) => processRank(a[0]) - processRank(b[0]) || b[1] - a[1]);
+          const tot = rows.reduce((a, r) => a + r[1], 0);
+          return (
+            <div key={g} style={{ marginBottom: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, fontWeight: 800, letterSpacing: "1px", textTransform: "uppercase", color: SYS_C[g], borderBottom: `2px solid ${SYS_C[g]}33`, padding: "4px 0 2px", position: "sticky", top: 0, background: "#fff" }}>
+                <span>{g}</span><span>{fN(tot)}</span>
+              </div>
+              {rows.map(([l, n]) => (
+                <div key={l} style={{ padding: "3px 0 3px 8px", cursor: "pointer", borderRadius: 6 }} onClick={() => onPick(g, l)}
+                  onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "#faf6ec"; }}
+                  onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = ""; }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, gap: 8 }}>
+                    <span style={{ fontWeight: 700, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={l}>{l}</span>
+                    <span style={{ fontWeight: 800, color: "var(--mut)", whiteSpace: "nowrap" }}>{fN(n)}</span>
+                  </div>
+                  <div style={{ height: 6, background: "#f0ede5", borderRadius: 4, overflow: "hidden", marginTop: 2 }}>
+                    <div style={{ height: "100%", width: `${(n / mx) * 100}%`, background: g === "Closed" ? SYS_C.Closed : color, borderRadius: 4 }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function MiniBars({ title, data, color = TEAL, max = 10, onPick }: { title: string; data: [string, number][]; color?: string; max?: number; onPick?: (label: string) => void }) {
   const bars = data.filter(([, n]) => n > 0).slice(0, max);
   if (!bars.length) return null;
@@ -635,13 +688,13 @@ function processRank(label: string): number {
   const m = label.match(/^NFA · Level (\d)/);
   if (m) return 200 + parseInt(m[1], 10);
   if (label.startsWith("NFA · final")) return 220;
+  if (label.startsWith("SAP · PR release level")) return 15;
+  if (label.startsWith("SAP · PO release level")) return 310;
   if (label.startsWith("PO · creation")) return 300;
   if (label.startsWith("PO · release")) return 310;
   if (label === "Completed") return 900;
   return 500;                                          // exceptions etc.
 }
-const byProcess = (data: [string, number][]) =>
-  [...data].sort((a, b) => processRank(a[0]) - processRank(b[0]));
 
 function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onPick: (j: Journey) => void; onClose: () => void; refine?: (sel: ListSel) => void }) {
   if (!sel) return null;
@@ -675,7 +728,7 @@ function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onP
             const drill = (label: string, keep: (j: Journey) => boolean) => {
               if (!refine) return;
               const subset = js.filter(keep);
-              if (subset.length === js.length || sel.title.endsWith(`› ${label}`)) return;
+              if (!subset.length || sel.title.endsWith(`› ${label}`)) return;
               refine({ title: `${sel.title} › ${label}`, sub: sel.sub, rows: subset.map(j => ({ j, note: noteOf.get(j.id) })) });
             };
             const doneJs = js.filter(j => j.done);
@@ -718,12 +771,12 @@ function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onP
                     </div>
                   ))}
                 </div>
-                <MiniBars title="By stage" color={TEAL} data={byProcess(count(js, stageOf))}
-                  onPick={l => drill(l, j => stageOf(j) === l)} />
-                <MiniBars title="Pending level" color="#c0533f" data={byProcess(count(fl, j => j.pendingLevel))}
-                  onPick={l => drill(l, j => j.pendingLevel === l)} />
-                <MiniBars title="Pending with" color={GOLD} data={count(fl, j => j.pendingWith || "—")}
-                  onPick={l => drill(`Pending: ${l}`, j => !j.done && !j.exception && (j.pendingWith || "—") === l)} />
+                <GroupBars title="By stage" color={TEAL} js={js} labelOf={stageOf}
+                  onPick={(g, l) => drill(l, j => sysOf(j) === g && stageOf(j) === l)} />
+                <GroupBars title="Pending level" color="#c0533f" js={fl} labelOf={j => j.pendingLevel}
+                  onPick={(g, l) => drill(`${g} · ${l}`, j => sysOf(j) === g && j.pendingLevel === l)} />
+                <GroupBars title="Pending with" color={GOLD} js={fl} labelOf={j => j.pendingWith || "—"}
+                  onPick={(g, l) => drill(`${g} · with ${l}`, j => sysOf(j) === g && (j.pendingWith || "—") === l)} />
                 <MiniBars title="By project / plant" color={NAVY} data={count(js, projOf)}
                   onPick={l => drill(l, j => projOf(j) === l)} />
                 <MiniBars title="By department" color="#0f8a7a" data={count(js, j => (j.dept !== "—" ? j.dept : null))}
@@ -1714,14 +1767,15 @@ export default function PrToPoPage() {
 
   /* pending-with table */
   const pendingWith = useMemo(() => {
-    const m = new Map<string, { n: number; oldest: number | null; stage: string }>();
+    const m = new Map<string, { n: number; oldest: number | null; stage: string; sys: string; who: string }>();
     inFlight.forEach(j => {
-      const k = j.pendingWith || "—";
-      if (!m.has(k)) m.set(k, { n: 0, oldest: null, stage: STAGES[Math.min(j.stageIdx, 7)].l });
+      const who = j.pendingWith || "—", sys = sysOf(j), k = `${sys}|${who}`;
+      if (!m.has(k)) m.set(k, { n: 0, oldest: null, stage: `${sys} · ${STAGES[Math.min(j.stageIdx, 7)].l}`, sys, who });
       const e = m.get(k)!; e.n++;
       if (j.pendingSince !== null && (e.oldest === null || j.pendingSince < e.oldest)) e.oldest = j.pendingSince;
     });
-    return [...m.entries()].sort((a, b) => b[1].n - a[1].n);
+    return [...m.entries()].sort((a, b) =>
+      SYSTEMS.indexOf(a[1].sys as typeof SYSTEMS[number]) - SYSTEMS.indexOf(b[1].sys as typeof SYSTEMS[number]) || b[1].n - a[1].n);
   }, [inFlight]);
 
   /* aging of in-flight (days since last milestone) */
@@ -2233,10 +2287,10 @@ export default function PrToPoPage() {
                     </tr></thead>
                     <tbody>
                       {pendingWith.map(([k, e]) => (
-                        <tr key={k} onClick={() => openList(`Pending with: ${k}`, inFlight.filter(j => (j.pendingWith || "—") === k))} style={{ cursor: "pointer" }}
+                        <tr key={k} onClick={() => openList(`${e.sys} · pending with ${e.who}`, inFlight.filter(j => sysOf(j) === e.sys && (j.pendingWith || "—") === e.who))} style={{ cursor: "pointer" }}
                           onMouseEnter={ev => { (ev.currentTarget as HTMLElement).style.background = "#faf8f2"; }}
                           onMouseLeave={ev => { (ev.currentTarget as HTMLElement).style.background = ""; }}>
-                          <td style={{ ...TD, fontWeight: 700, color: "var(--ink)" }}>{k}</td>
+                          <td style={{ ...TD, fontWeight: 700, color: "var(--ink)" }}>{e.who}</td>
                           <td style={{ ...TD, color: "var(--mut)" }}>{e.stage}</td>
                           <td style={{ ...TD, textAlign: "right", fontWeight: 800 }}>{fN(e.n)}</td>
                           <td style={{ ...TD, textAlign: "right", color: e.oldest !== null && idleDays(e.oldest) > 30 ? RED : "var(--mut)", fontWeight: 700 }}>
