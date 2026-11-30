@@ -8,7 +8,7 @@ import { PageBanner, BannerPills, BANNER_LBL, BANNER_CTL } from "../../component
 import { Zoomable } from "../../components/common/Zoomable";
 import { showTip, hideTip } from "../../components/common/hoverTip";
 import "../../components/inventory/smartworldInventory.css";
-import { StatusOverview } from "./StatusOverview";
+import { WHERE, whereOf, exKind, exDetail, daysOf, ApprovalMatrix, type ExK } from "./prStatus";
 
 /** PR → PO Journey — live from the PR2PO backend on the VendorGlobe
  * API server. One journey per PR number, stitched from three legs:
@@ -747,9 +747,21 @@ function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onP
                   </span>
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--mut)", marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.desc}</div>
+                {!j.done && !j.exception && (
+                  <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--ink)" }}>
+                    <b>{WHERE.find(w => w.k === whereOf(j))?.l}</b>{j.pendingLevel ? <span style={{ color: "var(--mut)" }}> · {j.pendingLevel}</span> : null}
+                    <div>with <b style={{ color: "#a9680f" }}>{j.pendingWith || "—"}</b> since {fD(j.pendingSince)} · <b style={{ color: idle !== null && idle > 15 ? RED : "var(--ink)" }}>{idle ?? 0} days</b></div>
+                  </div>
+                )}
+                {j.exception && !j.done && (() => { const d = exDetail(j); return (
+                  <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--ink)" }}>
+                    <span style={{ color: RED, fontWeight: 700 }}>{d.reason}</span>
+                    <div style={{ color: "var(--mut)" }}>by <b style={{ color: "var(--ink)" }}>{d.by}</b>{d.date !== null ? ` on ${fD(d.date)}` : ""}</div>
+                  </div>
+                ); })()}
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--mut)", marginTop: 3, fontWeight: 600 }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {j.done || j.exception ? (j.po?.EBELN ? `PO ${j.po.EBELN}` : "—") : `with ${j.pendingWith || "—"}`}
+                    {[plantOf(j), j.dept !== "—" ? j.dept : null, j.po?.EBELN ? `PO ${j.po.EBELN}` : null].filter(Boolean).join(" · ")}
                   </span>
                   <span style={{ whiteSpace: "nowrap" }}>{idle !== null ? `idle ${idle} d · ` : ""}{j.done && tatOf(j) !== null ? `TAT ${tatOf(j)} d · ` : ""}{j.value ? fMoney(j.value) : ""}</span>
                 </div>
@@ -877,6 +889,18 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
                 </div>
               );
             })}
+          </div>
+          {j.exception && !j.done && (() => { const d = exDetail(j); return (
+            <div style={{ background: "#fdecea", border: "1.5px solid #f0b7b0", borderRadius: 10, padding: "10px 13px", marginBottom: 14 }}>
+              <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: "1px", textTransform: "uppercase", color: RED }}>{j.exception}</div>
+              <div style={{ fontWeight: 700, color: "var(--ink)", fontSize: 13, marginTop: 2 }}>{d.reason}</div>
+              <div style={{ fontSize: 12, color: "var(--mut)", marginTop: 2 }}>by <b style={{ color: "var(--ink)" }}>{d.by}</b>{d.date !== null ? ` on ${fD(d.date)}` : ""}</div>
+            </div>
+          ); })()}
+          <div style={CARD}>
+            <h3 style={H3}>Approval matrix</h3>
+            <div style={CAP}>every approval in order — SAP PR release levels → QMS → NFA levels → PO release levels</div>
+            <ApprovalMatrix j={j} />
           </div>
           {j.vg && (
             <div style={CARD}>
@@ -1257,8 +1281,8 @@ const SC_STEPS: { k: string; l: string; c: string; test: (j: Journey) => boolean
 const createdOf = (j: Journey) => j.m.sap_created ?? j.m.qms_created;
 const pct1 = (a: number, b: number) => (b ? ((a / b) * 100).toFixed(1) : "0.0") + "%";
 
-function Scorecard({ rows, flow, from, to, openList, onMonth, afterMonthly }: {
-  rows: Journey[]; flow: "sap" | "qms"; from: string; to: string;
+function Scorecard({ rows, deleted, flow, from, to, openList, onMonth, afterMonthly }: {
+  rows: Journey[]; deleted: Journey[]; flow: "sap" | "qms"; from: string; to: string;
   openList: (title: string, js: Journey[], sub?: string) => void;
   onMonth: (mk: string, label: string) => void;
   /** rendered right under the Monthly PR to PO Progress chart */
@@ -1274,13 +1298,6 @@ function Scorecard({ rows, flow, from, to, openList, onMonth, afterMonthly }: {
   const tats = done.map(tatOf).filter((x): x is number => x !== null);
   const avgTat = tats.length ? tats.reduce((a, b) => a + b, 0) / tats.length : null;
 
-  const tiles: { k: string; v: string; l1: string; l2?: string; c: [string, string]; ic: string; js: Journey[]; sub?: string }[] = [
-    { k: flow === "sap" ? "Total PRs Created" : "QMS-direct PRs", v: fN(tot), l1: fMoney(sum(rows)), c: ["#1c3f6e", "#0f2547"], ic: "📄", js: rows },
-    { k: "PO Released", v: fN(done.length), l1: `${pct1(done.length, tot)} of total PRs`, l2: fMoney(sum(done)), c: ["#1e9a6c", "#0f6647"], ic: "✔", js: done },
-    { k: "Pending Conversion", v: fN(pend.length), l1: `${pct1(pend.length, tot)} of total PRs`, l2: fMoney(sum(pend)), c: ["#d9962a", "#a9680f"], ic: "⏱", js: pend },
-    { k: "Returned / Cancelled", v: fN(exc.length), l1: `${pct1(exc.length, tot)} of total PRs`, l2: fMoney(sum(exc)), c: ["#c0392b", "#7e1f14"], ic: "✕", js: exc },
-    { k: "Average PR → PO TAT", v: avgTat !== null ? `${avgTat.toFixed(0)} days` : "—", l1: "for released PRs", l2: `${fN(tats.length)} journeys`, c: ["#7a4bb8", "#4b2a7d"], ic: "📅", js: done, sub: "end-to-end days per PR" },
-  ];
 
   /* journey strip */
   const steps = SC_STEPS.map(s => { const js = rows.filter(s.test); return { ...s, js, n: js.length, val: sum(js) }; });
@@ -1336,23 +1353,59 @@ function Scorecard({ rows, flow, from, to, openList, onMonth, afterMonthly }: {
   return (
     <div style={{ marginBottom: 6 }}>
       <SecTitle t="Executive scorecard" s={`${from} → ${to} · click any tile, bar or row → the exact PRs`} />
-      {/* 1 · KPI tiles */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12, marginBottom: 14 }}>
-        {tiles.map(t => (
-          <div key={t.k} className="g3d" style={{ ...GLASS(t.c[0], t.c[1]), cursor: "pointer", display: "flex", gap: 12, alignItems: "center" }}
-            onClick={() => openList(t.k, t.js, t.sub)}
-            onMouseEnter={e => showTip(e, `<b>${t.k}</b><br/>${t.v} · ${t.l1}<br/>click → list`)} onMouseMove={e => showTip(e, `<b>${t.k}</b> ${t.v}`)} onMouseLeave={hideTip}>
-            <div style={{ position: "absolute", top: -30, right: -30, width: 110, height: 110, borderRadius: "50%", background: "rgba(255,255,255,.10)" }} />
-            <div style={{ width: 44, height: 44, borderRadius: 12, background: "rgba(255,255,255,.2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 21, flexShrink: 0, border: "1px solid rgba(255,255,255,.3)" }}>{t.ic}</div>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: "1.2px", textTransform: "uppercase", color: "rgba(255,255,255,.88)" }}>{t.k}</div>
-              <div style={{ fontFamily: "Georgia,serif", fontSize: 26, fontWeight: 700, lineHeight: 1.1, marginTop: 3, textShadow: "0 2px 4px rgba(0,0,0,.25)", whiteSpace: "nowrap" }}>{t.v}</div>
-              <div style={{ fontSize: 10.5, fontWeight: 600, color: "rgba(255,255,255,.8)", marginTop: 3, whiteSpace: "nowrap" }}>{t.l1}</div>
-              {t.l2 && <div style={{ fontSize: 11, fontWeight: 800, color: "#fff", whiteSpace: "nowrap" }}>{t.l2}</div>}
-            </div>
+      {/* 1 · the three statuses and their sub-statuses (each line → drill-down) */}
+      {(() => {
+        const excAll = [...exc, ...deleted];
+        const direct = (j: Journey) => j.skipStages.includes("qms_created");
+        const over15 = pend.filter(j => daysOf(j) > 15);
+        const exMeta: [ExK, string][] = [["rej", "Rejected / Returned"], ["del", "Deleted"], ["can", "Cancelled / Closed"]];
+        type Sub = { l: string; js: Journey[]; c: string; sub?: string; extra?: string };
+        const cards: { k: string; v: string; l1: string; c: [string, string]; ic: string; js: Journey[]; subs: Sub[] }[] = [
+          { k: flow === "sap" ? "Total PRs" : "QMS-direct PRs", v: fN(tot), l1: fMoney(sum(rows)), c: ["#1c3f6e", "#0f2547"], ic: "📄", js: rows, subs: [
+            { l: "Pending", js: pend, c: "#ffd27a" }, { l: "Completed", js: done, c: "#8be3b8" }, { l: "Rejected / Deleted / Cancelled", js: excAll, c: "#ffb4a8" },
+          ] },
+          { k: "Pending", v: fN(pend.length), l1: `${pct1(pend.length, tot)} of total · ${fMoney(sum(pend))}`, c: ["#d9962a", "#a9680f"], ic: "⏳", js: pend, subs: [
+            ...WHERE.map(w => { const js = pend.filter(j => whereOf(j) === w.k); const o = Math.max(0, ...js.map(daysOf)); return { l: `At ${w.l}`, js, c: "#fff", sub: "longest waiting first", extra: js.length ? `oldest ${o} d` : "" }; }),
+            { l: "Waiting over 15 days", js: over15, c: "#ffe0d6", sub: "longest waiting first" },
+          ] },
+          { k: "Completed", v: fN(done.length), l1: `${pct1(done.length, tot)} of total · avg ${avgTat !== null ? avgTat.toFixed(0) : "—"} days PR → PO`, c: ["#1e9a6c", "#0f6647"], ic: "✔", js: done, subs: [
+            { l: "Full cycle (SAP → QMS → NFA → PO)", js: done.filter(j => !direct(j)), c: "#fff" },
+            { l: "Direct SAP → PO (no QMS)", js: done.filter(direct), c: "#fff" },
+            { l: "Took over 30 days", js: done.filter(j => (tatOf(j) ?? 0) > 30), c: "#fff" },
+          ] },
+          { k: "Rejected / Deleted / Cancelled", v: fN(excAll.length), l1: `${pct1(excAll.length, tot + deleted.length)} of all PRs`, c: ["#c0392b", "#7e1f14"], ic: "✕", js: excAll, subs:
+            exMeta.map(([kk, l]) => ({ l, js: excAll.filter(j => exKind(j) === kk), c: "#fff", sub: "reason, who and when on each PR" })) },
+        ];
+        const pickSub = (card: string, s: Sub) => openList(`${card} › ${s.l}`, [...s.js].sort((a, b) => daysOf(b) - daysOf(a)), s.sub);
+        return (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 12, marginBottom: 14 }}>
+            {cards.map(cd => (
+              <div key={cd.k} className="g3d" style={{ ...GLASS(cd.c[0], cd.c[1]), display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ position: "absolute", top: -30, right: -30, width: 110, height: 110, borderRadius: "50%", background: "rgba(255,255,255,.10)" }} />
+                <div style={{ display: "flex", gap: 12, alignItems: "center", cursor: "pointer" }} onClick={() => openList(cd.k, [...cd.js].sort((a, b) => daysOf(b) - daysOf(a)))}>
+                  <div style={{ width: 42, height: 42, borderRadius: 12, background: "rgba(255,255,255,.2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0, border: "1px solid rgba(255,255,255,.3)" }}>{cd.ic}</div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: "1.2px", textTransform: "uppercase", color: "rgba(255,255,255,.88)" }}>{cd.k}</div>
+                    <div style={{ fontFamily: "Georgia,serif", fontSize: 26, fontWeight: 700, lineHeight: 1.1, marginTop: 2, textShadow: "0 2px 4px rgba(0,0,0,.25)" }}>{cd.v}</div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: "rgba(255,255,255,.85)", marginTop: 2 }}>{cd.l1}</div>
+                  </div>
+                </div>
+                <div style={{ borderTop: "1px solid rgba(255,255,255,.22)", paddingTop: 6, position: "relative" }}>
+                  {cd.subs.map(s => (
+                    <div key={s.l} onClick={() => pickSub(cd.k, s)}
+                      style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5, padding: "3px 6px", margin: "0 -6px", borderRadius: 6, cursor: "pointer", color: "rgba(255,255,255,.92)" }}
+                      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "rgba(255,255,255,.14)"; }}
+                      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = ""; }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.l}</span>
+                      <span style={{ whiteSpace: "nowrap", fontWeight: 800, color: s.c }}>{fN(s.js.length)}{s.extra ? <span style={{ fontWeight: 600, opacity: 0.8 }}> · {s.extra}</span> : null} ›</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        );
+      })()}
 
       {/* 3 · charts */}
       <div style={{ marginBottom: 14 }}><MonthlyChart data={monthly} onPick={onMonth} /></div>
@@ -1486,8 +1539,6 @@ export default function PrToPoPage() {
   const [plantF, setPlantF] = useState<string[]>([]);   // empty = all
   const [deptF, setDeptF] = useState<string[]>([]);     // empty = all
   const [acctF, setAcctF] = useState<"all" | "Project" | "Non-project">("all");
-  /* overview = the simple Total / Pending / Completed status view (default); detail = full analysis */
-  const [view, setView] = useState<"overview" | "detail">("overview");
   const [stageF, setStageF] = useState(-1);
   const [drawer, setDrawer] = useState<Journey | null>(null);
   const [list, setList] = useState<ListSel | null>(null);
@@ -1569,17 +1620,6 @@ export default function PrToPoPage() {
     return buildDeletedPrs(raw).filter(j => inPlant(j) && inDept(j) && inAcct(j)
       && (!s || `${j.id} ${j.desc} ${j.dept} ${plantOf(j) ?? ""}`.toLowerCase().includes(s)));
   }, [raw, flow, plantF, deptF, acctF, q]); // eslint-disable-line react-hooks/exhaustive-deps
-  const baseRows = useMemo(() => journeys.filter(j => {
-    if (flow === "sap" ? j.origin !== "sap" : j.origin !== "vg") return false;
-    if (!inPlant(j) || !inDept(j) || !inAcct(j)) return false;
-    if (q.trim()) {
-      const s = q.trim().toLowerCase();
-      if (!j.id.toLowerCase().includes(s) && !j.desc.toLowerCase().includes(s) &&
-          !j.vendor.toLowerCase().includes(s) && !(j.po?.EBELN ?? "").toLowerCase().includes(s) &&
-          !j.dept.toLowerCase().includes(s) && !(plantOf(j) ?? "").toLowerCase().includes(s)) return false;
-    }
-    return true;
-  }), [journeys, q, flow, plantF, deptF, acctF]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => journeys.filter(j => {
     if (flow === "sap" ? j.origin !== "sap" : j.origin !== "vg") return false;
     if (plantF.length && !plantF.includes(plantOf(j) ?? "—")) return false;
@@ -1719,7 +1759,6 @@ export default function PrToPoPage() {
   return (
     <div className="sw-inv" style={{ minHeight: "100vh", background: "#f6f4ef" }}>
       <PageBanner bleed title="PR → PO Journey"
-        center={<BannerPills size="lg" items={[["overview", "Status overview"], ["detail", "Detailed analysis"]] as const} value={view} onChange={setView} />}
         sub={<>SAP PR → QMS approvals → NFA vendor selection → SAP PO · live
           {viaOdata ? <> · via SAP OData</> : viaZpr2po ? <> · <strong style={{ color: "#8be3b8" }}>● live from SAP</strong> (syncs every 5 min)</> : null}
           {okAge !== null ? <> · synced {ago(okAge)}</> : loop ? null : changeAge !== null ? <> · last SAP change {ago(changeAge)}</> : null}
@@ -1771,7 +1810,7 @@ export default function PrToPoPage() {
           <BannerPills items={[["all", "All"], ["Project", `Project (${fN(acctBase.filter(j => j.acct === "Project").length)})`], ["Non-project", `Non-project (${fN(acctBase.filter(j => j.acct === "Non-project").length)})`]] as const}
             value={acctF} onChange={k => { setAcctF(k); setPage(1); }} />
         </div>
-        {view === "detail" && <div>
+        {<div>
           <div style={BANNER_LBL}>Status</div>
           <BannerPills items={[["all", "All"], ["flight", "In-flight"], ["done", "Completed"], ["exc", "Exceptions"]] as const}
             value={statusF} onChange={k => { setStatusF(k); setStageF(-1); setPage(1); }} />
@@ -1791,10 +1830,7 @@ export default function PrToPoPage() {
             </div>
           </div>
         )}
-        {!loading && !error && raw && view === "overview" && (
-          <StatusOverview rows={baseRows} deleted={deletedJs} onOpen={j => setDrawer(j)} openList={(t, js, sub) => openList(t, js, sub)} />
-        )}
-        {!loading && !error && raw && view === "detail" && (<>
+        {!loading && !error && raw && (<>
           {/* Stale-feed notice - computed from the data, disappears when fresh rows arrive */}
           {(() => {
             const mxSap = Math.max(0, ...(raw.sap_pr as Rec[]).map(r => pDate(r.Badat) ?? pDate(r.Erdat) ?? 0));
@@ -1806,7 +1842,7 @@ export default function PrToPoPage() {
             ) : null;
           })()}
 
-          <Scorecard rows={rows} flow={flow} from={applied.from} to={applied.to}
+          <Scorecard rows={rows} deleted={statusF === "all" || statusF === "exc" ? deletedJs : []} flow={flow} from={applied.from} to={applied.to}
             openList={(t, js, sub) => openList(t, js, sub, t.startsWith("Average") || t.startsWith("PO Rel") ? tatNotes : undefined)} onMonth={monthPick}
             afterMonthly={<>
           {/* Management snapshot — plain-language cards */}
