@@ -8,7 +8,7 @@ import { PageBanner, BannerPills, BANNER_LBL, BANNER_CTL } from "../../component
 import { Zoomable } from "../../components/common/Zoomable";
 import { showTip, hideTip } from "../../components/common/hoverTip";
 import "../../components/inventory/smartworldInventory.css";
-import { WHERE, whereOf, exKind, exDetail, daysOf, ApprovalMatrix, type ExK } from "./prStatus";
+import { WHERE, whereOf, exKind, exDetail, reworkWith, isRej, daysOf, ApprovalMatrix, type ExK } from "./prStatus";
 
 /** PR → PO Journey — live from the PR2PO backend on the VendorGlobe
  * API server. One journey per PR number, stitched from three legs:
@@ -154,11 +154,13 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     bns.filter(Boolean).forEach(bn => { if (!poByBanfn.has(bn)) poByBanfn.set(bn, []); poByBanfn.get(bn)!.push(p); });
   });
   const vgByNo = new Map<string, R>();
+  const vgByNfa = new Map<string, R>();
   data.vg.forEach(v => {
     /* business rule: a Draft NFA has not been submitted yet, so it sits with
        whoever raised it - QMS still reports the first approval level there */
     if (String(v.NFA_Status_Desc || "").trim().toLowerCase() === "draft") v.NFA_Pending_With = "NFA Initiator";
     if (v.EPR_No) vgByNo.set(String(v.EPR_No), v);
+    [v.NFA_No, v.ENFA_No].forEach(n => { const k = String(n ?? "").trim(); if (k && !vgByNfa.has(k)) vgByNfa.set(k, v); });
   });
 
   // group SAP PR lines to header
@@ -276,6 +278,9 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
 
     // pending-with for the stage it sits at
     const at = applicable[idx]?.k;
+    // rejected in SAP: back with the creator for rework
+    const rw = reworkWith(j);
+    if (rw && !j.done) j.pendingWith = rw;
     if (!j.done && !j.exception) {
       const pl = j.prLine, po0 = (j.pos ?? []).find(p => String(p.PO_STATUS ?? "") === "Pending") ?? (j.pos ?? [])[0];
       if (at === "sap_released") j.pendingWith = pl?.PrPendingWith ? String(pl.PrPendingWith) : "PR approver (check ME53N)";
@@ -319,7 +324,6 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     // Badat is the true requisition date; this extract's Erdat is a
     // refresh date (often later, sometimes after Frgdt).
     const erdats = lines.map(l => pDate(l.Badat) ?? pDate(l.Erdat)).filter((x): x is number => x !== null);
-    const v = vgByNo.get(banfn) ?? null;
     const first = lines[0];
     /* SAP release refused: processing status 08 on every line (live once PR_DATASet sends BANPR in Procstat) */
     const rejected = lines.every(l => ["8", "08"].includes(String(l.Procstat ?? "").trim()));
@@ -331,6 +335,11 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
       ...(live ? (poByBanfn.get(banfn) ?? []).map(p => String(p.EBELN || "")) : []),
     ].filter(Boolean))];
     const pos = ebelns.map(e => poByNo.get(e)).filter((p): p is R => !!p);
+    /* QMS PR / NFA: by the PR number, else by the QMS PR No. / NFA No. SAP keeps on the PO */
+    const v = vgByNo.get(banfn)
+      ?? pos.map(p => vgByNo.get(String(p.QMS_PR_NO ?? "").trim()) ?? vgByNfa.get(String(p.ENFA_NO ?? "").trim())).find(Boolean)
+      ?? null;
+    if (v?.EPR_No) seen.add(String(v.EPR_No));
     // guard against the OData entity duplicating document totals onto
     // every line: all-identical line values -> count once, not summed
     const lineNet = lines.map(l => parseFloat(String(l.Netwr)) || 0);
@@ -384,7 +393,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
       value: poVal || parseFloat(String(v?.Amount_Including_Tax)) || lineVal,
       m, reached,
       exception: rejected ? "PR Rejected in SAP" : sapEnd ? `PR ${sapEnd} in SAP` : poCancelled(pos) ? "PO Cancelled in SAP"
-        : pos.length && pos.every(p => ["8", "08"].includes(String(p.PROCSTAT ?? "").trim())) ? "PO Rejected in SAP" : null,
+        : pos.length && pos.every(p => isRej(p as unknown as Record<string, unknown>)) ? "PO Rejected in SAP" : null,
       stageIdx: 0, done: false, pendingWith: "", pendingSince: null,
       pendingLevel: null, relStatus: String(first.Frgkz || ""),
       vg: v, po: pos[0] ?? poFallback,
@@ -757,6 +766,7 @@ function ListDrawer({ sel, onPick, onClose, refine }: { sel: ListSel | null; onP
                   <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--ink)" }}>
                     <span style={{ color: RED, fontWeight: 700 }}>{d.reason}</span>
                     <div style={{ color: "var(--mut)" }}>by <b style={{ color: "var(--ink)" }}>{d.by}</b>{d.date !== null ? ` on ${fD(d.date)}` : ""}</div>
+                    {reworkWith(j) && <div>now with <b style={{ color: "#a9680f" }}>{reworkWith(j)}</b>{d.date !== null ? ` · ${idleDays(d.date)} days` : ""}</div>}
                   </div>
                 ); })()}
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--mut)", marginTop: 3, fontWeight: 600 }}>
@@ -895,6 +905,7 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
               <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: "1px", textTransform: "uppercase", color: RED }}>{j.exception}</div>
               <div style={{ fontWeight: 700, color: "var(--ink)", fontSize: 13, marginTop: 2 }}>{d.reason}</div>
               <div style={{ fontSize: 12, color: "var(--mut)", marginTop: 2 }}>by <b style={{ color: "var(--ink)" }}>{d.by}</b>{d.date !== null ? ` on ${fD(d.date)}` : ""}</div>
+              {reworkWith(j) && <div style={{ fontSize: 12, color: "var(--ink)", marginTop: 2 }}>now with <b style={{ color: "#a9680f" }}>{reworkWith(j)}</b>{d.date !== null ? ` · ${idleDays(d.date)} days` : ""}</div>}
             </div>
           ); })()}
           <div style={CARD}>
@@ -1544,7 +1555,7 @@ export default function PrToPoPage() {
   const [list, setList] = useState<ListSel | null>(null);
   const [page, setPage] = useState(1);
   const [showSug, setShowSug] = useState(false);
-  const [reportView, setReportView] = useState<null | "sappr" | "sappo" | "qmsfull" | "qmspr">(null);
+  const [reportView, setReportView] = useState<null | "sappr2po" | "qmsfull" | "qmspr">(null);
   /* reports stay mounted after first open so toggling is instant */
   const [loadedReports, setLoadedReports] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -1731,8 +1742,7 @@ export default function PrToPoPage() {
   /* ---------- Reports view: live source tables, embedded ---------- */
   if (reportView) {
     const REPORTS: [typeof reportView & string, string, string][] = [
-      ["sappr", "SAP PR", `${API_BASE}/sappr`],
-      ["sappo", "SAP PO", `${API_BASE}/sappo`],
+      ["sappr2po", "SAP PR → PO", `${API_BASE}/sappr2po`],
       ["qmsfull", "QMS Full (NFA TAT)", `${API_BASE}/nfatat`],
       ["qmspr", "QMS Replication PR", `${API_BASE}/`],
     ];
@@ -1815,7 +1825,7 @@ export default function PrToPoPage() {
           <BannerPills items={[["all", "All"], ["flight", "In-flight"], ["done", "Completed"], ["exc", "Exceptions"]] as const}
             value={statusF} onChange={k => { setStatusF(k); setStageF(-1); setPage(1); }} />
         </div>}
-        <button className="pb-btn" onClick={() => setReportView("sappr")}>📄 Reports</button>
+        <button className="pb-btn" onClick={() => setReportView("sappr2po")}>📄 Reports</button>
         <button className="pb-btn" onClick={() => { setQ(""); setStatusF("all"); setStageF(-1); setFlow("sap"); setPlantF([]); setDeptF([]); setAcctF("all"); setFrom(defStart); setTo(defEnd); setApplied({ from: defStart, to: defEnd }); setPage(1); }}>⟲ Reset</button>
       </PageBanner>
 

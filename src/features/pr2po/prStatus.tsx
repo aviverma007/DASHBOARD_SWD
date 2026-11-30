@@ -41,10 +41,21 @@ const apprWho = (list: unknown, st: string) => {
   const hit = ((list as string[] | undefined) ?? []).find(a => a.toUpperCase().includes(st));
   return hit ? hit.split("|")[0].trim() : null;
 };
+/** who a rejected PR / PO sits with now: its creator, for rework */
+export function reworkWith(j: Journey): string | null {
+  const e = j.exception ?? "";
+  if (/PO Rejected/i.test(e)) {
+    const po = (j.pos ?? []).find(p => isRej(p)) ?? (j.pos ?? [])[0];
+    return po?.PO_CREATED_BY ? `${String(po.PO_CREATED_BY)} (PO creator · rework)` : "PO creator (rework)";
+  }
+  if (/PR Rejected/i.test(e)) return j.prLine?.Ernam ? `${String(j.prLine.Ernam)} (PR creator · rework)` : "PR creator (rework)";
+  return null;
+}
+export const isRej = (p: Record<string, unknown>) => ["8", "08"].includes(String(p.PROCSTAT ?? "").trim()) || String(p.PO_STATUS ?? "") === "Rejected";
 export function exDetail(j: Journey): { reason: string; by: string; date: number | null } {
   const e = j.exception ?? "";
   const pl = j.prLine ?? null;
-  const po = (j.pos ?? []).find(p => ["8", "08"].includes(String(p.PROCSTAT ?? "").trim())) ?? (j.pos ?? [])[0];
+  const po = (j.pos ?? []).find(p => isRej(p)) ?? (j.pos ?? [])[0];
   const v = j.vg;
   if (/PR Rejected/i.test(e)) return { reason: String(pl?.PrRejection || "Rejected in the SAP PR release"), by: apprWho(pl?.PrAppr, "REJECTED") ?? "SAP approver", date: pd(pl?.PrRejDate) };
   if (/PO Rejected/i.test(e)) return { reason: String(po?.PO_REJECTION || "Rejected in the SAP PO release"), by: apprWho(po?.PO_APPR, "REJECTED") ?? "PO approver", date: pd(po?.PO_REJ_DATE) };
@@ -110,15 +121,32 @@ export function buildMatrix(j: Journey): Step[] {
   } else if (!j.exception) {
     out.push({ group: "PO", label: "PO creation", who: j.dept !== "—" ? j.dept : "Purchase", date: null, st: "wait" });
   }
+  /* a rejected release level stops that document: the levels after it never ran (Not started)
+     and it goes back to whoever created it for rework */
+  const rejGroups = new Set(out.filter(s => s.st === "rej").map(s => s.group));
+  const afterRej = new Set<number>();
+  rejGroups.forEach(g => {
+    const r = out.findIndex(s => s.group === g && s.st === "rej");
+    out.forEach((s, i) => { if (i > r && s.group === g) afterRej.add(i); });
+  });
   // a step of a stage the journey has already passed is done even when its date is missing
   // (e.g. QMS assignee without a date while the PO already exists)
   const stageOfGroup = (g: string) => (g.startsWith("SAP PR") ? 1 : g.startsWith("QMS") ? 3 : g === "NFA" ? 5 : 7);
   out.forEach((s, i) => {
-    if (s.st === "wait" && (j.done || stageOfGroup(s.group) < j.stageIdx)) out[i] = { ...s, st: "done" };
+    if (s.st === "wait" && !afterRej.has(i) && !rejGroups.has(s.group) && (j.done || stageOfGroup(s.group) < j.stageIdx)) out[i] = { ...s, st: "done" };
+  });
+  // rework step right after the levels of each rejected document
+  [...rejGroups].reverse().forEach(g => {
+    const last = out.map(s => s.group).lastIndexOf(g);
+    const rej = out.find(s => s.group === g && s.st === "rej")!;
+    const isPo = g.startsWith("PO");
+    const po = isPo ? pos.find(p => g.startsWith(`PO ${p.EBELN}`)) : null;
+    const creator = String((isPo ? po?.PO_CREATED_BY : pl?.Ernam) || (isPo ? "PO creator" : "PR creator"));
+    out.splice(last + 1, 0, { group: g, label: "Rework", who: `${creator} (${isPo ? "PO" : "PR"} creator) — change & resubmit`, date: rej.date, st: "now" });
   });
   // the first open step of a live journey is where it sits now
-  if (!j.done && !j.exception) {
-    const i = out.findIndex(s => s.st === "wait");
+  if (!j.done && !j.exception && !rejGroups.size) {
+    const i = out.findIndex((s, k) => s.st === "wait" && !afterRej.has(k));
     if (i >= 0) out[i] = { ...out[i], st: "now", who: out[i].who !== "—" ? out[i].who : j.pendingWith || "—" };
   }
   return out;
