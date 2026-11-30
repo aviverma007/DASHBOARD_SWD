@@ -110,6 +110,12 @@ export function buildMatrix(j: Journey): Step[] {
   } else if (!j.exception) {
     out.push({ group: "PO", label: "PO creation", who: j.dept !== "—" ? j.dept : "Purchase", date: null, st: "wait" });
   }
+  // a step of a stage the journey has already passed is done even when its date is missing
+  // (e.g. QMS assignee without a date while the PO already exists)
+  const stageOfGroup = (g: string) => (g.startsWith("SAP PR") ? 1 : g.startsWith("QMS") ? 3 : g === "NFA" ? 5 : 7);
+  out.forEach((s, i) => {
+    if (s.st === "wait" && (j.done || stageOfGroup(s.group) < j.stageIdx)) out[i] = { ...s, st: "done" };
+  });
   // the first open step of a live journey is where it sits now
   if (!j.done && !j.exception) {
     const i = out.findIndex(s => s.st === "wait");
