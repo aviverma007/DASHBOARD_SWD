@@ -317,7 +317,7 @@ function MultiProj({ selected, onChange, options = PROJECTS }: { selected: strin
 
 /* ---------------- page ---------------- */
 export function SapCollectionsPage() {
-  const [view, setView] = useState<"receipts" | "bookings">("receipts");
+  const [view, setView] = useState<"receipts" | "bookings">("bookings");
   const [rcProj, setRcProj] = useState<string[]>([]);
   const [rcQ, setRcQ] = useState("");
   const [rcFrom, setRcFrom] = useState(""), [rcTo, setRcTo] = useState("");
@@ -353,7 +353,7 @@ export function SapCollectionsPage() {
     <div className="sw-inv" style={{ padding: "18px 22px" }}>
       <PageBanner
         title="SAP Collections"
-        center={<BannerPills size="lg" items={[["receipts", "Collections"], ["bookings", "Booking-wise"]] as const} value={view} onChange={setView} />}
+        center={<BannerPills size="lg" items={[["bookings", "Booking-wise"], ["receipts", "Collections"]] as const} value={view} onChange={setView} />}
         sub={view === "receipts"
           ? <>dated receipts from SAP's receipt register (ZREC) · cash = cleared receipts · data as on {RC.meta.asOn} · <LiveDataBadge feed="zrec" /></>
           : <>{fN(ROWS.length)} active bookings · PDRN export · data as on {CD.meta.asOn} · Received = net received (incl. tax) − pending clearance · <LiveDataBadge /></>}
