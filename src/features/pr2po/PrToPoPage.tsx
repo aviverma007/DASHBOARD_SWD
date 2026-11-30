@@ -113,6 +113,10 @@ export interface Journey {
   poItemsGone: number;              // PO items SAP stopped returning (deleted)
   poItemsSeen: number;              // PO items ever synced from the live feed
   skipStages: string[];             // stages not applicable to this journey
+  /** live SAP (/sap/zpr2po): first PR line and the PO headers, with approvers L1-L8,
+   * who the SAP release is pending with, real release dates, GR / invoice */
+  prLine?: Record<string, unknown> | null;
+  pos?: Record<string, unknown>[];
 }
 
 /* SAP's OData entity silently drops deleted items instead of sending
@@ -134,8 +138,8 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
   const poByBanfn = new Map<string, R[]>();
   data.sap_po.forEach(p => {
     if (p.EBELN) poByNo.set(String(p.EBELN), p);
-    const bn = String(p.BANFN || "");
-    if (bn) { if (!poByBanfn.has(bn)) poByBanfn.set(bn, []); poByBanfn.get(bn)!.push(p); }
+    const bns = Array.isArray((p as unknown as { BANFNS?: string[] }).BANFNS) ? (p as unknown as { BANFNS: string[] }).BANFNS : [String(p.BANFN || "")];
+    bns.filter(Boolean).forEach(bn => { if (!poByBanfn.has(bn)) poByBanfn.set(bn, []); poByBanfn.get(bn)!.push(p); });
   });
   const vgByNo = new Map<string, R>();
   data.vg.forEach(v => {
@@ -261,20 +265,33 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     // pending-with for the stage it sits at
     const at = applicable[idx]?.k;
     if (!j.done && !j.exception) {
-      if (at === "sap_released") j.pendingWith = "SAP Release";
+      const pl = j.prLine, po0 = (j.pos ?? []).find(p => String(p.PO_STATUS ?? "") === "Pending") ?? (j.pos ?? [])[0];
+      if (at === "sap_released") j.pendingWith = pl?.PrPendingWith ? String(pl.PrPendingWith) : "SAP Release";
       else if (at === "qms_created") j.pendingWith = "QMS Replication";
       else if (at === "qms_approved") j.pendingWith = (j.vg?.PR_Pending_With && j.vg.PR_Pending_With !== "NA" ? j.vg.PR_Pending_With : "QMS Approval") as string;
       else if (at === "nfa_created") j.pendingWith = noNfa
         ? ((j.vg?.PR_Pending_With && j.vg.PR_Pending_With !== "NA" ? j.vg.PR_Pending_With : "QMS (NFA pending)") as string)
         : "NFA Creation";
       else if (at === "nfa_approved") j.pendingWith = (j.vg?.NFA_Pending_With && j.vg.NFA_Pending_With !== "NA" ? j.vg.NFA_Pending_With : "NFA Approval") as string;
-      else if (at === "po_created") j.pendingWith = "PO Creation (SAP)";
-      else if (at === "po_released") j.pendingWith = "PO Release (SAP)";
+      else if (at === "po_created") j.pendingWith = pl && j.dept !== "—" ? `${j.dept} (PO creation)` : "PO Creation (SAP)";
+      else if (at === "po_released") j.pendingWith = po0?.PO_PENDING_WITH ? String(po0.PO_PENDING_WITH) : "PO Release (SAP)";
       if (at) j.pendingLevel = pendingLevelOf(at, j, v, noNfa);
+      if (at === "sap_released" && pl?.PrLevels) j.pendingLevel = `SAP · PR release level ${Number(pl.PrDone) + 1} of ${pl.PrLevels}`;
+      if (at === "po_released" && po0?.PO_LEVELS) j.pendingLevel = `SAP · PO release level ${Number(po0.PO_LEVELS_DONE) + 1} of ${po0.PO_LEVELS}`;
     }
     // pending since = last reached milestone date
     const reachedDates = STAGES.map(s => j.m[s.k]).filter((x): x is number => x !== null);
     j.pendingSince = reachedDates.length ? Math.max(...reachedDates) : null;
+    /* live SAP: inside a multi-level release the wait starts at the last level given, not at the step's start */
+    if (!j.done && !j.exception && at === "sap_released" && j.prLine && Number(j.prLine.PrDone) > 0) {
+      const ap = ((j.prLine.PrAppr as string[] | undefined) ?? []).map(x => x.split("|")[1]?.trim()).filter(Boolean)
+        .map(d => pDate(d!.split(".").reverse().join("-"))).filter((x): x is number => x !== null);
+      if (ap.length) j.pendingSince = Math.max(j.pendingSince ?? 0, ...ap);
+    }
+    if (!j.done && !j.exception && at === "po_released") {
+      const ps = (j.pos ?? []).filter(p => String(p.PO_STATUS ?? "") === "Pending").map(p => pDate(String(p.PENDING_SINCE ?? ""))).filter((x): x is number => x !== null);
+      if (ps.length) j.pendingSince = Math.min(...ps);
+    }
     out.push(j);
   };
 
@@ -296,7 +313,11 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     const rejected = lines.every(l => ["8", "08"].includes(String(l.Procstat ?? "").trim()));
     /* SAP's own end state from the EBAN export (rejected / closed / deleted, PRs without a PO) */
     const sapEnd = !ebelnsAny(lines) ? SAP_PR_END[banfn]?.[0] : undefined;
-    const ebelns = [...new Set(lines.map(l => String(l.Ebeln || "")).filter(Boolean))];
+    const live = lines.some(l => l.SRC === "zpr2po");
+    const ebelns = [...new Set([
+      ...lines.flatMap(l => [String(l.Ebeln || ""), ...((l as unknown as { Ebelns?: string[] }).Ebelns ?? [])]),
+      ...(live ? (poByBanfn.get(banfn) ?? []).map(p => String(p.EBELN || "")) : []),
+    ].filter(Boolean))];
     const pos = ebelns.map(e => poByNo.get(e)).filter((p): p is R => !!p);
     // guard against the OData entity duplicating document totals onto
     // every line: all-identical line values -> count once, not summed
@@ -314,6 +335,11 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
        only happens after it. */
     const sapReleased = lines.some(l => l.Frgkz === "R" || l.Frgkz === "2");
     if (sapReleased || v) { reached.sap_released = true; }
+    if (live && sapReleased) {
+      // live SAP: the real date the last release level was given (change documents)
+      const rel = lines.map(l => pDate(l.PrRelDate ?? l.Frgdt)).filter((x): x is number => x !== null);
+      m.sap_released = rel.length ? Math.max(...rel) : null;
+    }
     if (v) mkFromVg(v, m, reached);
     if (pos.length) {
       reached.po_created = true;
@@ -340,11 +366,14 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
       vendor: String(pos[0]?.NAME1 || v?.Vendor_Name || "—"),
       value: poVal || parseFloat(String(v?.Amount_Including_Tax)) || lineVal,
       m, reached,
-      exception: rejected ? "PR Rejected in SAP" : sapEnd ? `PR ${sapEnd} in SAP` : poCancelled(pos) ? "PO Cancelled in SAP" : null,
+      exception: rejected ? "PR Rejected in SAP" : sapEnd ? `PR ${sapEnd} in SAP` : poCancelled(pos) ? "PO Cancelled in SAP"
+        : pos.length && pos.every(p => ["8", "08"].includes(String(p.PROCSTAT ?? "").trim())) ? "PO Rejected in SAP" : null,
       stageIdx: 0, done: false, pendingWith: "", pendingSince: null,
       pendingLevel: null, relStatus: String(first.Frgkz || ""),
       vg: v, po: pos[0] ?? poFallback,
-      poApprox: reached.po_released,
+      poApprox: reached.po_released && !live,
+      prLine: live ? (first as unknown as Record<string, unknown>) : null,
+      pos: live ? (pos as unknown as Record<string, unknown>[]) : [],
       poItemsGone: goneOf(pos, "ITEMS_GONE"), poItemsSeen: goneOf(pos, "ITEMS_SEEN"), skipStages: [],
     };
     finish(j, v);
@@ -392,7 +421,8 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
       stageIdx: 0, done: false,
       pendingWith: "", pendingSince: null, pendingLevel: null, relStatus: "",
       vg: v, po: pos[0] ?? null,
-      poApprox: reached.po_released,
+      poApprox: reached.po_released && !pos.some(p => p.SRC === "zpr2po"),
+      pos: pos as unknown as Record<string, unknown>[],
       poItemsGone: goneOf(pos, "ITEMS_GONE"), poItemsSeen: goneOf(pos, "ITEMS_SEEN"), skipStages: [],
     };
     finish(j, v);
@@ -718,6 +748,27 @@ function TrendChart({ rows, onPick }: { rows: Journey[]; onPick?: (monthKey: str
 }
 
 /* ---------------- journey drawer ---------------- */
+/** SAP release levels from /sap/zpr2po: "Name | 03.11.2026 | RELEASED" / "Name | PENDING" */
+function ApprList({ items }: { items: string[] }) {
+  return (
+    <div>
+      {items.map((a, i) => {
+        const p = a.split("|").map(x => x.trim());
+        const st = p[p.length - 1] || "";
+        const c = st === "RELEASED" ? GREEN : st === "REJECTED" ? RED : "#d68910";
+        return (
+          <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "3px 0" }}>
+            <span style={{ width: 22, height: 22, borderRadius: 11, background: c, color: "#fff", display: "grid", placeItems: "center", fontSize: 10.5, fontWeight: 800, flex: "none" }}>L{i + 1}</span>
+            <span style={{ fontWeight: 700 }}>{p[0]}</span>
+            <span style={{ color: c, fontWeight: 700 }}>{st === "PENDING" ? "pending" : st.toLowerCase()}</span>
+            {p.length > 2 && <span style={{ color: "var(--mut)" }}>{p[1].replace(/\./g, "-")}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void }) {
   if (!j) return null;
   const applicable = STAGES.filter(s => !j.skipStages.includes(s.k));  // skips: SAP stages (QMS-direct), QMS/NFA (direct SAP→PO), NFA (no-NFA flows)
@@ -759,7 +810,7 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
           )}
           <div style={CARD}>
             <h3 style={H3}>Milestone timeline</h3>
-            <div style={CAP}>gap = days from the previous milestone{j.poApprox ? " · PO-approved date approximated by last change date" : ""}</div>
+            <div style={CAP}>gap = days from the previous milestone{j.poApprox ? " · PO-approved date approximated by last change date" : ""}{j.prLine ? " · SAP dates live from SAP release change documents" : ""}</div>
             {applicable.map((s, i) => {
               const t = j.m[s.k]; const hit = j.reached[s.k];
               const gap = hit && t !== null && prev !== null ? days(prev, t) : null;
@@ -806,6 +857,23 @@ function JourneyDrawer({ j, onClose }: { j: Journey | null; onClose: () => void 
               </table>
             </div>
           )}
+          {j.prLine && ((j.prLine.PrAppr as string[] | undefined) ?? []).length > 0 && (
+            <div style={CARD}>
+              <h3 style={H3}>SAP PR approvers</h3>
+              <div style={CAP}>PR release strategy · {String(j.prLine.PrDone)} of {String(j.prLine.PrLevels)} levels released{j.prLine.PrRejection ? ` · rejected: ${String(j.prLine.PrRejection)}` : ""}</div>
+              <ApprList items={(j.prLine.PrAppr as string[]) ?? []} />
+            </div>
+          )}
+          {(j.pos ?? []).filter(p => ((p.PO_APPR as string[] | undefined) ?? []).length > 0).map(p => (
+            <div key={String(p.EBELN)} style={CARD}>
+              <h3 style={H3}>SAP PO {String(p.EBELN)} approvers</h3>
+              <div style={CAP}>{String(p.NAME1 || "")} · {String(p.PO_LEVELS_DONE)} of {String(p.PO_LEVELS)} levels released
+                {(p.BANFNS as string[] | undefined)?.length ? ` · ${(p.BANFNS as string[]).length} PR${(p.BANFNS as string[]).length > 1 ? "s" : ""} in this PO (${(p.BANFNS as string[]).join(", ")})` : " · no PR"}
+                {p.ENFA_NO ? ` · e-NFA ${String(p.ENFA_NO)}` : ""}{Number(p.GR_VALUE) ? ` · received ${fMoney(Number(p.GR_VALUE))}` : ""}</div>
+              <ApprList items={(p.PO_APPR as string[]) ?? []} />
+              {p.PO_REJECTION ? <div style={{ fontSize: 12, color: RED, marginTop: 4 }}>Rejected: {String(p.PO_REJECTION)}</div> : null}
+            </div>
+          ))}
           {j.po && (
             <div style={CARD}>
               <h3 style={H3}>PO detail</h3>
@@ -1537,6 +1605,7 @@ export default function PrToPoPage() {
   /* live SAP source: OData since the SAP BI database (.33) was retired; PR lines only arrive once the
      PR entity set is connected — until then PRs come from the old mirror and stop at its last date */
   const viaOdata = sync?.source === "sap_odata";
+  const viaZpr2po = sync?.source === "sap_zpr2po";
   const prNotLive = viaOdata && sync?.pr_live === false;
   const pageSize = 25;
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -1578,7 +1647,7 @@ export default function PrToPoPage() {
     <div className="sw-inv" style={{ minHeight: "100vh", background: "#f6f4ef" }}>
       <PageBanner bleed title="PR → PO Journey"
         sub={<>SAP PR → QMS approvals → NFA vendor selection → SAP PO · live
-          {viaOdata ? <> · via SAP OData</> : null}
+          {viaOdata ? <> · via SAP OData</> : viaZpr2po ? <> · <strong style={{ color: "#8be3b8" }}>● live from SAP</strong> (syncs every 5 min)</> : null}
           {okAge !== null ? <> · synced {ago(okAge)}</> : loop ? null : changeAge !== null ? <> · last SAP change {ago(changeAge)}</> : null}
           {failing ? <> · <strong style={{ color: "#ff9b8f" }} title={loop?.last_error ?? ""}>SAP sync failing{okAge === null ? " — no successful sync since restart" : ""}</strong></> : null}
           {!failing && newestAge !== null && newestAge > 3 ? <> · <strong style={{ color: "#ffd27a" }}>newest SAP PR {sync?.SAP_PR?.newest_pr_date} ({newestAge} days old{prNotLive ? " — SAP PR feed not connected yet, POs are live" : ""})</strong></> : null}
@@ -1655,7 +1724,7 @@ export default function PrToPoPage() {
             const stale = mxSap > 0 && days(mxSap, todayUtc()) > 14;
             return stale ? (
               <div style={{ background: "#fdf6e3", border: `1px solid ${AMBER}`, borderLeft: `6px solid ${AMBER}`, borderRadius: 10, padding: "9px 14px", marginBottom: 12, fontSize: 12.5, color: "var(--ink)", fontWeight: 600 }}>
-                ⚠ SAP <b>PR</b> feed: no new SAP PR documents since <b>{fD(mxSap)}</b> (PR OData entity pending) — QMS and <b>PO data are live from SAP</b>.
+                ⚠ SAP <b>PR</b> feed: no new SAP PR documents since <b>{fD(mxSap)}</b> — check the SAP sync (<code>/pr2po/live/health</code>).
               </div>
             ) : null;
           })()}
@@ -2089,7 +2158,7 @@ export default function PrToPoPage() {
                 const linkedFound = new Set((raw.sap_pr as Rec[]).filter(r => r.Ebeln && poNos.has(String(r.Ebeln))).map(r => String(r.Banfn))).size;
                 const sapErr = (raw.meta as { sap_error?: string | null }).sap_error;
                 const items: [string, string, string][] = [
-                  ["SAP PR lines fetched", fN((raw.sap_pr as Rec[]).length), "live SAP OData PR lines (ODATA_PR) + history from the retired SWDBIDB mirror (SAP_PR)"],
+                  ["SAP PR lines fetched", fN((raw.sap_pr as Rec[]).length), "live SAP PR lines (/sap/zpr2po → SAP_PR2PO, every 5 min) + history from the retired SWDBIDB mirror (SAP_PR)"],
                   ["Distinct SAP PRs", fN(sapPrs.size), "grouped by Banfn — one journey each"],
                   ["VendorGlobe PRs fetched", fN(vgPrs.size), "rows from PRNFATatReportHistory (QMS + NFA legs)"],
                   ["Matched in BOTH systems", fN(both), "Banfn = EPR_No — these journeys carry all legs"],
