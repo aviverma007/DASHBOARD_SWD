@@ -99,7 +99,10 @@ export function buildMatrix(j: Journey): Step[] {
     if (j.reached.qms_approved) out.push({ group: "QMS PR", label: "QMS PR approved", who: String(v?.final_approver_name || "QMS"), date: j.m.qms_approved, st: "done" });
   }
   if (!skip.has("nfa_created") && (v?.NFA_No || v?.ENFA_No || j.reached.nfa_created || j.stageIdx >= 4)) {
-    out.push({ group: "NFA", label: "NFA created", who: String(v?.ENFA_No || v?.NFA_No || "NFA"), date: j.m.nfa_created, st: j.reached.nfa_created ? "done" : "wait" });
+    const draft = String(v?.NFA_Status_Desc ?? "").trim().toLowerCase() === "draft";
+    out.push({ group: "NFA", label: draft ? "NFA draft" : "NFA created", who: `${String(v?.ENFA_No || v?.NFA_No || "NFA")}${draft ? " · not submitted yet" : ""}`, date: j.m.nfa_created, st: j.reached.nfa_created ? "done" : "wait" });
+    // a Draft sits with whoever raised it: submitting it is the open step, the levels haven't started
+    if (draft) out.push({ group: "NFA", label: "Submit NFA", who: String(v?.NFA_Pending_With || "NFA initiator"), date: null, st: "wait" });
     ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"].forEach((w, i) => {
       const team = v?.[`Level_${w}_Team`], d = pd(v?.[`Level_${w}_Date`]);
       if (has(team) || d !== null) out.push({ group: "NFA", label: `Level ${i + 1}`, who: has(team) ? String(team) : "—", date: d, st: d !== null ? "done" : "wait" });

@@ -160,7 +160,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
   data.vg.forEach(v => {
     /* business rule: a Draft NFA has not been submitted yet, so it sits with
        whoever raised it - QMS still reports the first approval level there */
-    if (String(v.NFA_Status_Desc || "").trim().toLowerCase() === "draft") v.NFA_Pending_With = "NFA Initiator";
+    if (String(v.NFA_Status_Desc || "").trim().toLowerCase() === "draft") v.NFA_Pending_With = nfaInitiator(v);
     if (v.EPR_No) { vgByNo.set(String(v.EPR_No), v); vgByZ.set(zs(v.EPR_No), v); }
     [v.NFA_No, v.ENFA_No].forEach(n => { const k = zs(n); if (k && !vgByNfa.has(k)) vgByNfa.set(k, v); });
   });
@@ -204,6 +204,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     return t !== "" && t.toUpperCase() !== "NA" && t.toUpperCase() !== "NONE";
   };
   const pendingLevelOf = (at: string, j: Journey, v: R | null, noNfa: boolean): string => {
+    if (at === "nfa_approved" && isDraft(v)) return "NFA · Draft (with initiator)";
     if (at === "sap_created") return "SAP · PR creation";
     if (at === "sap_released") return `SAP · release${j.relStatus ? ` (Frgkz ${j.relStatus})` : ""}`;
     if (at === "qms_created") return "QMS · SAP→QMS hand-over";
@@ -822,6 +823,14 @@ function TrendChart({ rows, onPick }: { rows: Journey[]; onPick?: (monthKey: str
 
 /* ---------------- journey drawer ---------------- */
 /** SAP release levels from /sap/zpr2po: "Name | 03.11.2026 | RELEASED" / "Name | PENDING" */
+/* NFA initiator = assignee_name (the QMS assignee raises the NFA).
+   QMS itself reports a Draft NFA as pending with Level 1, which it isn't yet. */
+const isDraft = (v: Record<string, unknown> | null | undefined) => String(v?.NFA_Status_Desc ?? "").trim().toLowerCase() === "draft";
+function nfaInitiator(v: Record<string, unknown> | null | undefined): string {
+  const n = [v?.assignee_name].map(x => String(x ?? "").trim()).find(x => x && !/^(na|none|null)$/i.test(x));
+  return n ? `${n} (NFA initiator)` : "NFA initiator";
+}
+
 function ApprList({ items, creator, doc, reason }: { items: string[]; creator?: string; doc?: "PR" | "PO"; reason?: string }) {
   /* a rejection stops the release: later levels never ran (not started) and the document
      goes back to its creator for rework */
