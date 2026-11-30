@@ -278,7 +278,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     const at = applicable[idx]?.k;
     if (!j.done && !j.exception) {
       const pl = j.prLine, po0 = (j.pos ?? []).find(p => String(p.PO_STATUS ?? "") === "Pending") ?? (j.pos ?? [])[0];
-      if (at === "sap_released") j.pendingWith = pl?.PrPendingWith ? String(pl.PrPendingWith) : "SAP Release";
+      if (at === "sap_released") j.pendingWith = pl?.PrPendingWith ? String(pl.PrPendingWith) : "PR approver (check ME53N)";
       else if (at === "qms_created") j.pendingWith = "QMS Replication";
       else if (at === "qms_approved") j.pendingWith = (j.vg?.PR_Pending_With && j.vg.PR_Pending_With !== "NA" ? j.vg.PR_Pending_With : "QMS Approval") as string;
       else if (at === "nfa_created") j.pendingWith = noNfa
@@ -286,7 +286,7 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
         : "NFA Creation";
       else if (at === "nfa_approved") j.pendingWith = (j.vg?.NFA_Pending_With && j.vg.NFA_Pending_With !== "NA" ? j.vg.NFA_Pending_With : "NFA Approval") as string;
       else if (at === "po_created") j.pendingWith = pl && j.dept !== "—" ? `${j.dept} (PO creation)` : "PO Creation (SAP)";
-      else if (at === "po_released") j.pendingWith = po0?.PO_PENDING_WITH ? String(po0.PO_PENDING_WITH) : "PO Release (SAP)";
+      else if (at === "po_released") j.pendingWith = po0?.PO_PENDING_WITH ? String(po0.PO_PENDING_WITH) : "PO approver (check ME23N)";
       if (at) j.pendingLevel = pendingLevelOf(at, j, v, noNfa);
       if (at === "sap_released" && pl?.PrLevels) j.pendingLevel = `SAP · PR release level ${Number(pl.PrDone) + 1} of ${pl.PrLevels}`;
       if (at === "po_released" && po0?.PO_LEVELS) j.pendingLevel = `SAP · PO release level ${Number(po0.PO_LEVELS_DONE) + 1} of ${po0.PO_LEVELS}`;
@@ -1846,90 +1846,71 @@ export default function PrToPoPage() {
             openList={(t, js, sub) => openList(t, js, sub, t.startsWith("Average") || t.startsWith("PO Rel") ? tatNotes : undefined)} onMonth={monthPick}
             afterMonthly={<>
           {/* Management snapshot — plain-language cards */}
-          <Zoomable title="Management snapshot" collapsible>
+          <Zoomable title="Status in each system" collapsible>
             <div style={CARD}>
-              <h3 style={H3}>Management Snapshot — the journey in plain words</h3>
-              <div style={CAP}>each card is one situation a PR can be in · click a card → the exact PRs, latest first, with full drill-down</div>
+              <h3 style={H3}>Status in each system — original statuses</h3>
+              <div style={CAP}>every PR counted once per system, by the status that system itself shows · click a status → those PRs with where, with whom and since when</div>
               {(() => {
-                const today = todayUtc();
-                /* SAP approved but QMS PR not created yet (replication pending) */
-                const repl = inFlight.filter(j => j.origin === "sap" && j.reached.sap_released && !j.reached.qms_created && !j.reached.po_created);
-                const waitOf = (j: Journey) => (j.m.sap_created !== null ? Math.max(0, days(j.m.sap_created, today)) : (j.pendingSince !== null ? idleDays(j.pendingSince) : null));
-                const waits = repl.map(waitOf).filter((x): x is number => x !== null);
-                const openLatest = (title: string, js: Journey[], sortKey: (j: Journey) => number, noteFn?: (j: Journey) => string | undefined, sub?: string) =>
-                  setList({ title, sub, rows: [...js].sort((a, b) => sortKey(b) - sortKey(a)).map(j => ({ j, note: noteFn?.(j) })) });
-                const underQms = inFlight.filter(j => j.stageIdx === 3);
-                const inNfa = inFlight.filter(j => j.stageIdx === 4 || j.stageIdx === 5);
-                const awaitPo = inFlight.filter(j => j.stageIdx === 6 || j.stageIdx === 7);
-                const tats = completed.map(tatOf).filter((x): x is number => x !== null);
-                /* still inside SAP itself - release not yet granted */
-                const inSap = inFlight.filter(j => j.stageIdx <= 1);
-                const sapWaits = inSap.map(waitOf).filter((x): x is number => x !== null);
-                const cards: { t: string; n: string; sub: string; expl: string; c: string; pick: () => void }[] = [
-                  /* SAP-side cards only make sense for the SAP flow */
-                  ...(flow === "qms" ? [] : [{
-                    t: "Awaiting SAP approval", n: fN(inSap.length),
-                    sub: `avg wait ${sapWaits.length ? (sapWaits.reduce((a, b) => a + b, 0) / sapWaits.length).toFixed(0) : 0} d · longest ${sapWaits.length ? Math.max(...sapWaits) : 0} d · ${fMoney(inSap.reduce((s2, j) => s2 + j.value, 0))}`,
-                    expl: "PR raised in SAP but the SAP release (Frgkz R/2) has not been granted yet — the journey has not left SAP.",
-                    c: "#8e44ad",
-                    pick: () => openLatest("Awaiting SAP approval", inSap, j => j.m.sap_created ?? 0, j => { const w = waitOf(j); return w !== null ? `waiting ${w} d` : undefined; }, "latest SAP PRs first"),
-                  }, {
-    t: "Approved in SAP, not yet in QMS", n: fN(repl.length),
-                    sub: `avg wait ${waits.length ? (waits.reduce((a, b) => a + b, 0) / waits.length).toFixed(0) : 0} d · longest ${waits.length ? Math.max(...waits) : 0} d · ${fMoney(repl.reduce((s, j) => s + j.value, 0))}`,
-                    expl: "SAP released these PRs (Frgkz R/2) but the QMS PR is still not created — the hand-over to QMS is pending. Wait counted from the PR date.",
-                    c: RED,
-                    pick: () => openLatest("Approved in SAP, not yet in QMS", repl, j => j.m.sap_created ?? 0, j => { const w = waitOf(j); return w !== null ? `waiting ${w} d` : undefined; }, "latest SAP PRs first"),
-                  }]),
-                  {
-                    t: "Under QMS approval", n: fN(underQms.length),
-                    sub: fMoney(underQms.reduce((s, j) => s + j.value, 0)),
-                    expl: "QMS PR created; validators / CP team / assignee approvals are running.",
-                    c: TEAL,
-                    pick: () => openLatest("Under QMS approval", underQms, j => j.m.qms_created ?? 0),
-                  },
-                  {
-                    t: "In vendor selection (NFA)", n: fN(inNfa.length),
-                    sub: fMoney(inNfa.reduce((s, j) => s + j.value, 0)),
-                    expl: "QMS approved; NFA is being prepared or is moving through its approval levels.",
-                    c: GOLD,
-                    pick: () => openLatest("In vendor selection (NFA)", inNfa, j => j.m.qms_approved ?? j.m.qms_created ?? 0),
-                  },
-                  {
-                    t: "Back in SAP, awaiting PO", n: fN(awaitPo.length),
-                    sub: fMoney(awaitPo.reduce((s, j) => s + j.value, 0)),
-                    expl: "Everything approved; waiting for the PO to be created or released in SAP.",
-                    c: "#1a7f9c",
-                    pick: () => openLatest("Back in SAP, awaiting PO", awaitPo, j => j.pendingSince ?? 0),
-                  },
-                  {
-                    t: "Completed — PO released", n: fN(completed.length),
-                    sub: `${fMoney(completed.reduce((s, j) => s + j.value, 0))}${tats.length ? ` · avg ${(tats.reduce((a, b) => a + b, 0) / tats.length).toFixed(0)} d end-to-end` : ""}`,
-                    expl: "Full journey done: PR raised, approved everywhere, PO created and released.",
-                    c: GREEN,
-                    pick: () => openLatest("Completed — PO released", completed, j => j.m.po_released ?? j.m.po_created ?? 0, j => { const d = tatOf(j); return d !== null ? `TAT ${d} d` : undefined; }, "latest completions first"),
-                  },
-                  {
-                    t: "Returned / Cancelled", n: fN(exceptions.length),
-                    sub: fMoney(exceptions.reduce((s, j) => s + j.value, 0)),
-                    expl: "Journey ended without a PO — returned by an approver or cancelled.",
-                    c: "#7e1f14",
-                    pick: () => openLatest("Returned / Cancelled", exceptions, j => j.pendingSince ?? 0),
-                  },
+                const pick = (title: string, js: Journey[]) => openList(title, [...js].sort((a, b) => (b.pendingSince ?? 0) - (a.pendingSince ?? 0)));
+                const cnt = (js: Journey[], key: (j: Journey) => string) => {
+                  const m = new Map<string, Journey[]>();
+                  js.forEach(j => { const k = key(j); if (!m.has(k)) m.set(k, []); m.get(k)!.push(j); });
+                  return [...m.entries()].sort((a, b) => b[1].length - a[1].length);
+                };
+                const NOTYET = "— not reached yet";
+                const SAP_PR_ST: Record<string, string> = { "01": "01 - Version in process", "02": "02 - Active", "03": "03 - In release", "04": "04 - For overall release", "05": "05 - Release completed", "08": "08 - Release refused" };
+                const sapPrSt = (j: Journey) => {
+                  if (j.origin !== "sap") return NOTYET;
+                  const code = String((j.prLine?.Procstat as string | undefined) ?? "").trim().padStart(2, "0");
+                  if (SAP_PR_ST[code]) return SAP_PR_ST[code];
+                  return j.reached.sap_released ? "05 - Release completed" : "03 - In release";
+                };
+                const vgSt = (v: string | null | undefined) => { const s = String(v ?? "").trim(); return !s || s === "NA" || s === "None" ? null : s; };
+                const qmsSt = (j: Journey) => vgSt(j.vg?.PRH_Status_Desc) ?? (j.reached.qms_created ? "Created" : NOTYET);
+                const nfaSt = (j: Journey) => {
+                  const s = vgSt(j.vg?.NFA_Status_Desc);
+                  if (s) return /draft/i.test(s) ? "Draft (with NFA initiator)" : s;
+                  return j.reached.nfa_created ? "Created" : j.skipStages.includes("nfa_created") ? "No NFA needed" : NOTYET;
+                };
+                const poSt = (j: Journey) => {
+                  const ps = (j.pos ?? []) as Record<string, unknown>[];
+                  if (!ps.length && !j.po) return NOTYET;
+                  if (/PO Cancel/i.test(j.exception ?? "")) return "Cancelled (all lines deleted)";
+                  const codes = ps.length ? ps.map(p => String(p.PROCSTAT ?? "").trim()) : [String(j.po?.PROCSTAT ?? "").trim()];
+                  if (codes.some(c => c === "08" || c === "8")) return "08 - Rejected";
+                  if (j.reached.po_released) return "05 - Released";
+                  return "03 - In release";
+                };
+                const delJs = deletedJs;
+                const cols: { t: string; sub: string; c: string; data: [string, Journey[]][] }[] = [
+                  { t: "SAP PR", sub: "EBAN processing state (BANPR)", c: "#5b4fc4", data: [...cnt(rows.filter(j => j.origin === "sap"), sapPrSt), ...(delJs.length ? [["Deleted (all lines)", delJs] as [string, Journey[]]] : [])] },
+                  { t: "QMS PR", sub: "QMS status (PRH_Status_Desc)", c: TEAL, data: cnt(rows, qmsSt) },
+                  { t: "NFA", sub: "NFA status (NFA_Status_Desc)", c: GOLD, data: cnt(rows, nfaSt) },
+                  { t: "SAP PO", sub: "EKKO processing state (PROCSTAT)", c: GREEN, data: cnt(rows, poSt) },
                 ];
                 return (
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10 }}>
-                    {cards.map(k => (
-                      <div key={k.t} onClick={k.pick} className="g3d"
-                        style={{ background: "#fff", border: "1px solid #eae6da", borderTop: `4px solid ${k.c}`, borderRadius: 12, padding: "12px 14px", cursor: "pointer" }}
-                        onMouseEnter={e => showTip(e, `<b>${k.t}</b><br/>${k.expl}<br/>click → list`)} onMouseLeave={hideTip}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                          <span style={{ fontSize: 12.5, fontWeight: 800, color: "var(--ink)" }}>{k.t}</span>
-                          <span style={{ fontFamily: "Georgia,serif", fontSize: 24, fontWeight: 700, color: k.c }}>{k.n}</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 12 }}>
+                    {cols.map(col => {
+                      const tot = col.data.reduce((s, [, js]) => s + js.length, 0);
+                      return (
+                        <div key={col.t} style={{ background: "#fff", border: "1px solid #eae6da", borderTop: `4px solid ${col.c}`, borderRadius: 10, padding: "10px 12px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                            <span style={{ fontWeight: 800, fontSize: 13.5, color: "var(--ink)" }}>{col.t}</span>
+                            <span style={{ fontFamily: "Georgia,serif", fontSize: 20, fontWeight: 700, color: col.c }}>{fN(tot)}</span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: "var(--mut)", marginBottom: 6 }}>{col.sub}</div>
+                          {col.data.map(([st, js]) => (
+                            <div key={st} onClick={() => pick(`${col.t} · ${st}`, js)}
+                              style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "5px 6px", margin: "0 -6px", borderRadius: 6, cursor: "pointer", fontSize: 12, borderBottom: "1px solid #f3f0e8" }}
+                              onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = "#faf6ec"; }}
+                              onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = ""; }}>
+                              <span style={{ color: st === NOTYET ? "var(--mut)" : "var(--ink)", fontWeight: st === NOTYET ? 500 : 700 }}>{st}</span>
+                              <span style={{ fontWeight: 800, color: col.c, whiteSpace: "nowrap" }}>{fN(js.length)} <span style={{ color: "var(--mut)", fontWeight: 600 }}>({pct1(js.length, tot)})</span> ›</span>
+                            </div>
+                          ))}
                         </div>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: "var(--mut)", marginTop: 2 }}>{k.sub}</div>
-                        <div style={{ fontSize: 11.5, color: "var(--ink)", marginTop: 6, lineHeight: 1.45 }}>{k.expl}</div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 );
               })()}

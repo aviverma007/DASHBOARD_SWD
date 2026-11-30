@@ -70,11 +70,15 @@ export function buildMatrix(j: Journey): Step[] {
   const skip = new Set(j.skipStages);
   const out: Step[] = [];
   const v = j.vg, pl = j.prLine ?? null;
+  const NO_LIVE = "approvers not in the live SAP feed (older PR) — see ME53N";
   if (!skip.has("sap_created")) {
-    out.push({ group: "SAP PR", label: "PR created", who: String(pl?.Ernam || pl?.Afnam || "—"), date: j.m.sap_created, st: "done" });
+    const strat = pl?.PrFrgst ? ` · release strategy ${String(pl.PrFrggr || "")}/${String(pl.PrFrgst)} · ${String(pl.PrLevels)} level${Number(pl.PrLevels) === 1 ? "" : "s"}` : "";
+    const G = `SAP PR${strat}`;
+    out.push({ group: G, label: "PR created", who: String(pl?.Ernam || pl?.Afnam || "—"), date: j.m.sap_created, st: "done" });
     const ap = ((pl?.PrAppr as string[] | undefined) ?? []);
-    if (ap.length) out.push(...apprSteps("SAP PR", ap, "Release"));
-    else out.push({ group: "SAP PR", label: "PR release", who: "SAP release strategy", date: j.m.sap_released, st: j.reached.sap_released ? "done" : "wait" });
+    if (ap.length) out.push(...apprSteps(G, ap, "Release"));
+    else if (pl && Number(pl.PrLevels) === 0) out.push({ group: G, label: "PR release", who: "no release strategy — released on creation", date: j.m.sap_created, st: "done" });
+    else out.push({ group: G, label: "PR release", who: pl ? "SAP release strategy" : NO_LIVE, date: j.m.sap_released, st: j.reached.sap_released ? "done" : "wait" });
   }
   if (!skip.has("qms_created")) {
     out.push({ group: "QMS PR", label: "QMS PR created", who: String(v?.EPR_No ? `QMS ${v.EPR_No}` : "QMS"), date: j.m.qms_created, st: j.reached.qms_created ? "done" : "wait" });
@@ -93,14 +97,16 @@ export function buildMatrix(j: Journey): Step[] {
   const pos = j.pos ?? [];
   if (pos.length) {
     pos.forEach(p => {
-      out.push({ group: `PO ${p.EBELN}`, label: "PO created", who: String(p.PO_CREATED_BY || p.NAME1 || "—"), date: pd(p.BADAT), st: "done" });
+      const live = p.SRC === "zpr2po";
+      const G = `PO ${p.EBELN}${p.FRGSX ? ` · release strategy ${String(p.FRGGR || "")}/${String(p.FRGSX)} · ${String(p.PO_LEVELS ?? "")} levels` : ""}`;
+      out.push({ group: G, label: "PO created", who: String(p.PO_CREATED_BY || p.NAME1 || "—"), date: pd(p.BADAT), st: "done" });
       const ap = (p.PO_APPR as string[] | undefined) ?? [];
-      if (ap.length) out.push(...apprSteps(`PO ${p.EBELN}`, ap, "Release"));
-      else out.push({ group: `PO ${p.EBELN}`, label: "PO release", who: "SAP release strategy", date: pd(p.AEDAT), st: p.FRGKE === "G" ? "done" : "wait" });
+      if (ap.length) out.push(...apprSteps(G, ap, "Release"));
+      else out.push({ group: G, label: "PO release", who: live ? "no release strategy" : NO_LIVE, date: pd(p.AEDAT), st: p.FRGKE === "G" ? "done" : "wait" });
     });
   } else if (j.po?.EBELN) {
     out.push({ group: `PO ${j.po.EBELN}`, label: "PO created", who: String(j.po.NAME1 || "—"), date: j.m.po_created, st: "done" });
-    out.push({ group: `PO ${j.po.EBELN}`, label: "PO release", who: "SAP release strategy", date: j.m.po_released, st: j.reached.po_released ? "done" : "wait" });
+    out.push({ group: `PO ${j.po.EBELN}`, label: "PO release", who: NO_LIVE, date: j.m.po_released, st: j.reached.po_released ? "done" : "wait" });
   } else if (!j.exception) {
     out.push({ group: "PO", label: "PO creation", who: j.dept !== "—" ? j.dept : "Purchase", date: null, st: "wait" });
   }
