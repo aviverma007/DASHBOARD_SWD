@@ -8,6 +8,7 @@ import { PageBanner, BannerPills, BANNER_LBL, BANNER_CTL } from "../../component
 import { Zoomable } from "../../components/common/Zoomable";
 import { showTip, hideTip } from "../../components/common/hoverTip";
 import "../../components/inventory/smartworldInventory.css";
+import { StatusOverview } from "./StatusOverview";
 
 /** PR → PO Journey — live from the PR2PO backend on the VendorGlobe
  * API server. One journey per PR number, stitched from three legs:
@@ -445,6 +446,34 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
     finish(j, v);
   });
 
+  return out;
+}
+/** PRs whose every line is deleted in SAP. buildJourneys leaves them out of every count
+ * (business rule: they are not PRs any more); the status overview lists them under Deleted. */
+export function buildDeletedPrs(data: { sap_pr: Rec[] }): Journey[] {
+  const by = new Map<string, Rec[]>();
+  data.sap_pr.forEach(l => { const k = String(l.Banfn || ""); if (k) { if (!by.has(k)) by.set(k, []); by.get(k)!.push(l); } });
+  const out: Journey[] = [];
+  by.forEach((lines, banfn) => {
+    const allDel = lines.every(l => lineDeleted(l));
+    if (!allDel && !(!ebelnsAny(lines) && SAP_PR_END[banfn]?.[0] === "Deleted")) return;
+    const first = lines[0];
+    const m: Journey["m"] = {}; const reached: Journey["reached"] = {};
+    STAGES.forEach(s => { m[s.k] = null; reached[s.k] = false; });
+    m.sap_created = pDate(first.Badat) ?? pDate(first.Erdat);
+    reached.sap_created = true;
+    const byGrp = acctByGroup(...lines.map(l => l.Ekgrp));
+    out.push({
+      id: banfn, origin: "sap", desc: String(first.Txz01 || "—"), plant: String(first.PlantDesc || "—"), project: "—",
+      dept: String(first.Eknam || first.Ekgrp || "—"), vendor: "—",
+      acct: byGrp !== "—" ? byGrp : acctOf(...lines.map(l => l.Knttp)),
+      value: lines.reduce((s, l) => s + (parseFloat(String(l.Netwr)) || 0), 0),
+      m, reached, exception: "PR Deleted in SAP", stageIdx: 0, done: false, pendingWith: "", pendingSince: null,
+      pendingLevel: null, relStatus: String(first.Frgkz || ""), vg: null, po: null, poApprox: false,
+      poItemsGone: 0, poItemsSeen: 0, skipStages: ["qms_created", "qms_approved", "nfa_created", "nfa_approved", "po_created", "po_released"],
+      prLine: first.SRC === "zpr2po" ? (first as unknown as Record<string, unknown>) : null, pos: [],
+    });
+  });
   return out;
 }
 type Rec = Record<string, string | null>;
@@ -1457,6 +1486,8 @@ export default function PrToPoPage() {
   const [plantF, setPlantF] = useState<string[]>([]);   // empty = all
   const [deptF, setDeptF] = useState<string[]>([]);     // empty = all
   const [acctF, setAcctF] = useState<"all" | "Project" | "Non-project">("all");
+  /* overview = the simple Total / Pending / Completed status view (default); detail = full analysis */
+  const [view, setView] = useState<"overview" | "detail">("overview");
   const [stageF, setStageF] = useState(-1);
   const [drawer, setDrawer] = useState<Journey | null>(null);
   const [list, setList] = useState<ListSel | null>(null);
@@ -1523,8 +1554,32 @@ export default function PrToPoPage() {
     }
     return out;
   }, [q, flowJs]);
-  const plantOpts = useMemo(() => [...new Set(flowJs.map(plantOf).filter((x): x is string => !!x))].sort(), [flowJs]);
-  const deptOpts = useMemo(() => [...new Set(flowJs.map(j => j.dept).filter(d => d !== "—"))].sort(), [flowJs]);
+  /* cascading filters: each list offers only what the OTHER selected filters leave */
+  const inPlant = (j: Journey) => !plantF.length || plantF.includes(plantOf(j) ?? "—");
+  const inDept = (j: Journey) => !deptF.length || deptF.includes(j.dept);
+  const inAcct = (j: Journey) => acctF === "all" || j.acct === acctF;
+  const plantOpts = useMemo(() => [...new Set(flowJs.filter(j => inDept(j) && inAcct(j)).map(plantOf).filter((x): x is string => !!x))].sort(),
+    [flowJs, deptF, acctF]); // eslint-disable-line react-hooks/exhaustive-deps
+  const deptOpts = useMemo(() => [...new Set(flowJs.filter(j => inPlant(j) && inAcct(j)).map(j => j.dept).filter(d => d !== "—"))].sort(),
+    [flowJs, plantF, acctF]); // eslint-disable-line react-hooks/exhaustive-deps
+  const acctBase = flowJs.filter(j => inPlant(j) && inDept(j));
+  const deletedJs = useMemo(() => {
+    if (!raw || flow !== "sap") return [];
+    const s = q.trim().toLowerCase();
+    return buildDeletedPrs(raw).filter(j => inPlant(j) && inDept(j) && inAcct(j)
+      && (!s || `${j.id} ${j.desc} ${j.dept} ${plantOf(j) ?? ""}`.toLowerCase().includes(s)));
+  }, [raw, flow, plantF, deptF, acctF, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const baseRows = useMemo(() => journeys.filter(j => {
+    if (flow === "sap" ? j.origin !== "sap" : j.origin !== "vg") return false;
+    if (!inPlant(j) || !inDept(j) || !inAcct(j)) return false;
+    if (q.trim()) {
+      const s = q.trim().toLowerCase();
+      if (!j.id.toLowerCase().includes(s) && !j.desc.toLowerCase().includes(s) &&
+          !j.vendor.toLowerCase().includes(s) && !(j.po?.EBELN ?? "").toLowerCase().includes(s) &&
+          !j.dept.toLowerCase().includes(s) && !(plantOf(j) ?? "").toLowerCase().includes(s)) return false;
+    }
+    return true;
+  }), [journeys, q, flow, plantF, deptF, acctF]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => journeys.filter(j => {
     if (flow === "sap" ? j.origin !== "sap" : j.origin !== "vg") return false;
     if (plantF.length && !plantF.includes(plantOf(j) ?? "—")) return false;
@@ -1664,6 +1719,7 @@ export default function PrToPoPage() {
   return (
     <div className="sw-inv" style={{ minHeight: "100vh", background: "#f6f4ef" }}>
       <PageBanner bleed title="PR → PO Journey"
+        center={<BannerPills size="lg" items={[["overview", "Status overview"], ["detail", "Detailed analysis"]] as const} value={view} onChange={setView} />}
         sub={<>SAP PR → QMS approvals → NFA vendor selection → SAP PO · live
           {viaOdata ? <> · via SAP OData</> : viaZpr2po ? <> · <strong style={{ color: "#8be3b8" }}>● live from SAP</strong> (syncs every 5 min)</> : null}
           {okAge !== null ? <> · synced {ago(okAge)}</> : loop ? null : changeAge !== null ? <> · last SAP change {ago(changeAge)}</> : null}
@@ -1712,14 +1768,14 @@ export default function PrToPoPage() {
         <MultiSel label="Department" options={deptOpts} value={deptF} onChange={v => { setDeptF(v); setPage(1); }} />
         <div>
           <div style={BANNER_LBL}>Type</div>
-          <BannerPills items={[["all", "All"], ["Project", `Project (${fN(flowJs.filter(j => j.acct === "Project").length)})`], ["Non-project", `Non-project (${fN(flowJs.filter(j => j.acct === "Non-project").length)})`]] as const}
+          <BannerPills items={[["all", "All"], ["Project", `Project (${fN(acctBase.filter(j => j.acct === "Project").length)})`], ["Non-project", `Non-project (${fN(acctBase.filter(j => j.acct === "Non-project").length)})`]] as const}
             value={acctF} onChange={k => { setAcctF(k); setPage(1); }} />
         </div>
-        <div>
+        {view === "detail" && <div>
           <div style={BANNER_LBL}>Status</div>
           <BannerPills items={[["all", "All"], ["flight", "In-flight"], ["done", "Completed"], ["exc", "Exceptions"]] as const}
             value={statusF} onChange={k => { setStatusF(k); setStageF(-1); setPage(1); }} />
-        </div>
+        </div>}
         <button className="pb-btn" onClick={() => setReportView("sappr")}>📄 Reports</button>
         <button className="pb-btn" onClick={() => { setQ(""); setStatusF("all"); setStageF(-1); setFlow("sap"); setPlantF([]); setDeptF([]); setAcctF("all"); setFrom(defStart); setTo(defEnd); setApplied({ from: defStart, to: defEnd }); setPage(1); }}>⟲ Reset</button>
       </PageBanner>
@@ -1735,7 +1791,10 @@ export default function PrToPoPage() {
             </div>
           </div>
         )}
-        {!loading && !error && raw && (<>
+        {!loading && !error && raw && view === "overview" && (
+          <StatusOverview rows={baseRows} deleted={deletedJs} onOpen={j => setDrawer(j)} openList={(t, js, sub) => openList(t, js, sub)} />
+        )}
+        {!loading && !error && raw && view === "detail" && (<>
           {/* Stale-feed notice - computed from the data, disappears when fresh rows arrive */}
           {(() => {
             const mxSap = Math.max(0, ...(raw.sap_pr as Rec[]).map(r => pDate(r.Badat) ?? pDate(r.Erdat) ?? 0));
