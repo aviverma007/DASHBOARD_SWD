@@ -1612,11 +1612,19 @@ export default function PrToPoPage() {
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
-    fetch(`${API_BASE}/pr2po/data?startdate=${applied.from}&enddate=${applied.to}`)
+    /* never wait forever: give up after 2 minutes and show the error with the reload hint */
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 120000);
+    fetch(`${API_BASE}/pr2po/data?startdate=${applied.from}&enddate=${applied.to}`, { signal: ctl.signal })
       .then(r => r.json())
       .then(j => { if (!alive) return; if (!j.ok) throw new Error(j.error || "backend error"); setRaw(j); setLoading(false); })
-      .catch(e => { if (!alive) return; setError(String(e.message || e)); setLoading(false); });
-    return () => { alive = false; };
+      .catch(e => {
+        if (!alive) return;
+        setError(e?.name === "AbortError" ? "the API did not answer within 2 minutes (it may be busy or stuck) - press Apply to retry" : String(e.message || e));
+        setLoading(false);
+      })
+      .finally(() => clearTimeout(timer));
+    return () => { alive = false; clearTimeout(timer); ctl.abort(); };
   }, [applied]);
 
   const journeys = useMemo(() => raw ? buildJourneys(raw) : [], [raw]);
