@@ -8,6 +8,7 @@ import { PageBanner, BannerPills, BANNER_LBL, BANNER_CTL } from "../../component
 import { Zoomable } from "../../components/common/Zoomable";
 import { showTip, hideTip } from "../../components/common/hoverTip";
 import "../../components/inventory/smartworldInventory.css";
+import { PrListReport } from "./PrListReports";
 import { WHERE, whereOf, exKind, exDetail, reworkWith, isRej, daysOf, ApprovalMatrix, type ExK } from "./prStatus";
 
 /** PR → PO Journey — live from the PR2PO backend on the VendorGlobe
@@ -1642,7 +1643,7 @@ export default function PrToPoPage() {
   const [list, setList] = useState<ListSel | null>(null);
   const [page, setPage] = useState(1);
   const [showSug, setShowSug] = useState(false);
-  const [reportView, setReportView] = useState<null | "sappr2po" | "qmsfull" | "qmspr">(null);
+  const [reportView, setReportView] = useState<null | "openpr" | "unrelpr" | "sappr2po" | "qmsfull" | "qmspr">(null);
   /* reports stay mounted after first open so toggling is instant */
   const [loadedReports, setLoadedReports] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -1838,6 +1839,8 @@ export default function PrToPoPage() {
   /* ---------- Reports view: live source tables, embedded ---------- */
   if (reportView) {
     const REPORTS: [typeof reportView & string, string, string][] = [
+      ["openpr", "Open PR List", ""],
+      ["unrelpr", "Unreleased PR List", ""],
       ["sappr2po", "SAP PR → PO", `${API_BASE}/sappr2po`],
       ["qmsfull", "QMS Full (NFA TAT)", `${API_BASE}/nfatat`],
       ["qmspr", "QMS Replication PR", `${API_BASE}/`],
@@ -1853,7 +1856,10 @@ export default function PrToPoPage() {
           </div>
         </PageBanner>
         {/* all visited reports stay mounted; toggling only flips visibility */}
-        {REPORTS.filter(r => loadedReports.has(r[0])).map(([k, t, u]) => (
+        {/* Open / Unreleased PR lists are built here (filters + export choice); the rest are API pages */}
+        {reportView === "openpr" && <PrListReport kind="open" />}
+        {reportView === "unrelpr" && <PrListReport kind="unreleased" />}
+        {REPORTS.filter(r => r[2] && loadedReports.has(r[0])).map(([k, t, u]) => (
           <iframe key={k} src={u} title={t}
             style={{ flex: 1, width: "100%", minHeight: "calc(100vh - 150px)", border: "none", background: "#fff",
                      display: k === reportView ? "block" : "none" }} />
@@ -1921,7 +1927,7 @@ export default function PrToPoPage() {
           <BannerPills items={[["all", "All"], ["flight", "Pending"], ["done", "Completed"], ["exc", "Rejected"]] as const}
             value={statusF} onChange={k => { setStatusF(k); setStageF(-1); setPage(1); }} />
         </div>}
-        <button className="pb-btn" onClick={() => setReportView("sappr2po")}>📄 Reports</button>
+        <button className="pb-btn" onClick={() => setReportView("openpr")}>📄 Reports</button>
         <button className="pb-btn" onClick={() => { setQ(""); setStatusF("all"); setStageF(-1); setFlow("sap"); setPlantF([]); setDeptF([]); setAcctF("all"); setFrom(defStart); setTo(defEnd); setApplied({ from: defStart, to: defEnd }); setPage(1); }}>⟲ Reset</button>
       </PageBanner>
 
