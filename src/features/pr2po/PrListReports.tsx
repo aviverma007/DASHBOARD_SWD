@@ -44,7 +44,10 @@ function load(force = false) {
 }
 
 const NAVY = "#14213d", GOLD = "#b8893c";
-const sel: React.CSSProperties = { height: 32, borderRadius: 8, border: "1px solid #d9d3c3", padding: "0 10px", fontSize: 12.5, background: "#fff" };
+const sel: React.CSSProperties = { height: 32, borderRadius: 8, border: "1px solid #d9d3c3", padding: "0 10px", fontSize: 12.5,
+  background: "#fff", color: "#14213d", fontWeight: 600, colorScheme: "light" };
+const LBL: React.CSSProperties = { fontSize: 9.5, fontWeight: 800, letterSpacing: "1px", textTransform: "uppercase", color: "rgba(255,255,255,.7)", marginBottom: 3 };
+const iso = (v: unknown) => String(v ?? "").slice(0, 10);
 
 export function PrListReport({ kind }: { kind: Kind }) {
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -53,6 +56,8 @@ export function PrListReport({ kind }: { kind: Kind }) {
   const [type, setType] = useState<"All" | "Project" | "Non-project">("All");
   const [dept, setDept] = useState("All");
   const [q, setQ] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [sort, setSort] = useState<{ c: string; asc: boolean } | null>(null);
   const [ask, setAsk] = useState(false);
 
@@ -64,7 +69,12 @@ export function PrListReport({ kind }: { kind: Kind }) {
   useEffect(() => { fetchIt(); }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cols = COLS[kind];
-  const byType = useMemo(() => (rows ?? []).filter(r => type === "All" || typeOf(r) === type), [rows, type]);
+  /* custom date range on the Requisition Date */
+  const inDates = useMemo(() => (rows ?? []).filter(r => {
+    const d = iso(r["REQUISITION DATE"]);
+    return (!from || (d && d >= from)) && (!to || (d && d <= to));
+  }), [rows, from, to]);
+  const byType = useMemo(() => inDates.filter(r => type === "All" || typeOf(r) === type), [inDates, type]);
   const depts = useMemo(() => [...new Set(byType.map(r => String(r["PURCHASING DEPARTMENT"] ?? "")).filter(Boolean))].sort(), [byType]);
   useEffect(() => { if (dept !== "All" && !depts.includes(dept)) setDept("All"); }, [depts, dept]);
   const shown = useMemo(() => {
@@ -93,7 +103,7 @@ export function PrListReport({ kind }: { kind: Kind }) {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, TITLE[kind].slice(0, 31));
     const d = new Date(), stamp = `${String(d.getDate()).padStart(2, "0")}_${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const tag = which === "full" ? "Full" : [type !== "All" ? type : "", dept !== "All" ? dept : "", "Filtered"].filter(Boolean).join("_");
+    const tag = which === "full" ? "Full" : [type !== "All" ? type : "", dept !== "All" ? dept : "", from ? `from_${showDate(from)}` : "", to ? `to_${showDate(to)}` : "", "Filtered"].filter(Boolean).join("_");
     XLSX.writeFile(wb, `${TITLE[kind].replace(/ /g, "_")}_${tag.replace(/[^\w-]+/g, "_")}_${stamp}.xlsx`);
     setAsk(false);
   };
@@ -101,27 +111,45 @@ export function PrListReport({ kind }: { kind: Kind }) {
   return (
     <div style={{ padding: "16px 22px", flex: 1 }}>
       <div style={{ background: "#fff", border: "1px solid #eae6da", borderRadius: 12, overflow: "hidden" }}>
-        <div style={{ background: NAVY, color: "#fff", padding: "12px 16px", display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+        <div style={{ background: NAVY, color: "#fff", padding: "12px 16px", display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
           <div style={{ fontFamily: "Georgia,serif", fontSize: 17, fontWeight: 700, marginRight: 8 }}>{TITLE[kind]}</div>
           <div style={{ display: "flex", background: "rgba(255,255,255,.1)", borderRadius: 18, padding: 3 }}>
             {(["All", "Project", "Non-project"] as const).map(t => (
               <button key={t} onClick={() => setType(t)}
                 style={{ border: "none", borderRadius: 15, padding: "5px 13px", fontSize: 12, fontWeight: 700, cursor: "pointer",
                   background: type === t ? GOLD : "transparent", color: "#fff" }}>
-                {t} ({(rows ?? []).filter(r => t === "All" || typeOf(r) === t).length})
+                {t} ({inDates.filter(r => t === "All" || typeOf(r) === t).length})
               </button>
             ))}
           </div>
-          <select value={dept} onChange={e => setDept(e.target.value)} style={sel} aria-label="Department">
-            <option value="All">All departments</option>
-            {depts.map(d => <option key={d} value={d}>{d} ({byType.filter(r => r["PURCHASING DEPARTMENT"] === d).length})</option>)}
-          </select>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search PR / text / plant / person…" style={{ ...sel, width: 230 }} />
+          <div>
+            <div style={LBL}>Requisition date from</div>
+            <input type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={sel} />
+          </div>
+          <div>
+            <div style={LBL}>To</div>
+            <input type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={sel} />
+          </div>
+          <div>
+            <div style={LBL}>Department</div>
+            <select value={dept} onChange={e => setDept(e.target.value)} style={{ ...sel, minWidth: 190 }} aria-label="Department">
+              <option value="All">All departments ({byType.length})</option>
+              {depts.map(d => <option key={d} value={d}>{d} ({byType.filter(r => r["PURCHASING DEPARTMENT"] === d).length})</option>)}
+            </select>
+          </div>
+          <div>
+            <div style={LBL}>Search</div>
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="PR / text / plant / person…" style={{ ...sel, width: 210 }} />
+          </div>
+          {(from || to || dept !== "All" || type !== "All" || q) && (
+            <button onClick={() => { setFrom(""); setTo(""); setDept("All"); setType("All"); setQ(""); }}
+              style={{ ...sel, cursor: "pointer", alignSelf: "flex-end" }}>✕ Clear</button>
+          )}
           <div style={{ flex: 1 }} />
           <span style={{ fontSize: 11.5, color: "rgba(255,255,255,.75)" }}>{asOn ? `live from SAP · synced ${asOn.replace("T", " ").slice(0, 16)}` : ""}</span>
-          <button onClick={() => fetchIt(true)} style={{ ...sel, cursor: "pointer", fontWeight: 700 }}>↻ Refresh</button>
+          <button onClick={() => fetchIt(true)} style={{ ...sel, cursor: "pointer", fontWeight: 700, alignSelf: "flex-end" }}>↻ Refresh</button>
           <button onClick={() => setAsk(true)} disabled={!rows?.length}
-            style={{ ...sel, cursor: "pointer", fontWeight: 800, background: GOLD, color: "#fff", border: "none" }}>⬇ Export Excel</button>
+            style={{ ...sel, cursor: "pointer", fontWeight: 800, background: GOLD, color: "#fff", border: "none", alignSelf: "flex-end" }}>⬇ Export Excel</button>
         </div>
         <div style={{ padding: "7px 16px", fontSize: 12, color: "#6b6555", borderBottom: "1px solid #eee7d6" }}>
           showing <b>{shown.length}</b> of {rows?.length ?? 0} PR lines · click a column name to sort
@@ -174,7 +202,7 @@ export function PrListReport({ kind }: { kind: Kind }) {
             </button>
             <button onClick={() => exportRows("filtered")} disabled={!shown.length} style={{ display: "block", width: "100%", textAlign: "left", padding: "11px 14px", borderRadius: 10, border: `1px solid ${GOLD}`, background: "#fdf6e8", cursor: "pointer" }}>
               <b>Filtered data</b> <span style={{ color: "#6b6555" }}>· {shown.length} PR lines
-                ({[type, dept !== "All" ? dept : "all departments", q.trim() ? `"${q.trim()}"` : ""].filter(Boolean).join(" · ")})</span>
+                ({[type, dept !== "All" ? dept : "all departments", from || to ? `${from ? showDate(from) : "start"} → ${to ? showDate(to) : "today"}` : "", q.trim() ? `"${q.trim()}"` : ""].filter(Boolean).join(" · ")})</span>
             </button>
             <div style={{ textAlign: "right", marginTop: 12 }}>
               <button onClick={() => setAsk(false)} style={{ border: "none", background: "none", color: "#6b6555", cursor: "pointer", fontWeight: 700 }}>Cancel</button>
