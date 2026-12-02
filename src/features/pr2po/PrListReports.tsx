@@ -11,9 +11,9 @@ type Row = Record<string, string | number | null>;
 type Kind = "open" | "unreleased";
 
 const COLS: Record<Kind, string[]> = {
-  unreleased: ["PURCHASE REQUISITION", "CREATED BY", "SHORT TEXT", "PLANT DESCRIPTION", "PURCHASING DEPARTMENT",
+  unreleased: ["PURCHASE REQUISITION", "LINE ITEMS", "CREATED BY", "SHORT TEXT", "PLANT DESCRIPTION", "PURCHASING DEPARTMENT",
     "REQUISITIONER", "REQUISITION DATE", "PENDING WITH", "PROCESSING STATE", "DAYS PENDING"],
-  open: ["PURCHASE REQUISITION", "ITEM OF REQUISITION", "REQUISITIONER", "SHORT TEXT", "PLANT DESCRIPTION",
+  open: ["PURCHASE REQUISITION", "ITEM OF REQUISITION", "LINE ITEMS", "REQUISITIONER", "SHORT TEXT", "PLANT DESCRIPTION",
     "PURCHASING DEPARTMENT", "PO NO", "CLOSE STATUS", "REQUISITION DATE", "TRACKING NUMBER", "PROCESSING STATE",
     "CREATED BY", "QMS STATUS", "ASSIGN TO", "NFA STATUS", "DAYS PENDING"],
 };
@@ -95,7 +95,7 @@ export function PrListReport({ kind }: { kind: Kind }) {
   const exportRows = (which: "full" | "filtered") => {
     const data = (which === "full" ? rows ?? [] : shown).map(r => {
       const o: Record<string, string | number> = { TYPE: typeOf(r) };
-      cols.forEach(c => { o[c] = c === "DAYS PENDING" && typeof r[c] === "number" ? (r[c] as number) : cell(c, r[c]); });
+      cols.forEach(c => { o[c] = (c === "DAYS PENDING" || c === "LINE ITEMS") && typeof r[c] === "number" ? (r[c] as number) : cell(c, r[c]); });
       return o;
     });
     const ws = XLSX.utils.json_to_sheet(data, { header: ["TYPE", ...cols] });
@@ -152,7 +152,7 @@ export function PrListReport({ kind }: { kind: Kind }) {
             style={{ ...sel, cursor: "pointer", fontWeight: 800, background: GOLD, color: "#fff", border: "none", alignSelf: "flex-end" }}>⬇ Export Excel</button>
         </div>
         <div style={{ padding: "7px 16px", fontSize: 12, color: "#6b6555", borderBottom: "1px solid #eee7d6" }}>
-          showing <b>{shown.length}</b> of {rows?.length ?? 0} PR lines · click a column name to sort
+          showing <b>{shown.length}</b> of {rows?.length ?? 0} PRs (one row per PR) · click a column name to sort
         </div>
         {err && <div style={{ padding: 20, color: "#c0392b", fontWeight: 600 }}>Could not load: {err} <button onClick={() => fetchIt(true)} style={{ marginLeft: 8 }}>Retry</button></div>}
         {!err && rows === null && <div style={{ padding: 30, textAlign: "center", color: "#8a8f98", fontWeight: 600 }}>Loading live data from SAP…</div>}
@@ -182,7 +182,7 @@ export function PrListReport({ kind }: { kind: Kind }) {
                     ))}
                   </tr>
                 ))}
-                {!shown.length && <tr><td colSpan={cols.length + 1} style={{ padding: 30, textAlign: "center", color: "#8a8f98" }}>No PR lines match these filters.</td></tr>}
+                {!shown.length && <tr><td colSpan={cols.length + 1} style={{ padding: 30, textAlign: "center", color: "#8a8f98" }}>No PRs match these filters.</td></tr>}
               </tbody>
             </table>
             {shown.length > 2000 && <div style={{ padding: 10, fontSize: 12, color: "#8a8f98" }}>showing first 2,000 rows on screen — Export has all {shown.length}</div>}
@@ -198,10 +198,10 @@ export function PrListReport({ kind }: { kind: Kind }) {
             <div style={{ fontFamily: "Georgia,serif", fontSize: 17, fontWeight: 700, color: NAVY }}>Export {TITLE[kind]}</div>
             <div style={{ fontSize: 12.5, color: "#6b6555", margin: "6px 0 14px" }}>Which data do you want to download?</div>
             <button onClick={() => exportRows("full")} style={{ display: "block", width: "100%", textAlign: "left", padding: "11px 14px", marginBottom: 8, borderRadius: 10, border: "1px solid #d9d3c3", background: "#faf8f2", cursor: "pointer" }}>
-              <b>Full report</b> <span style={{ color: "#6b6555" }}>· all {rows?.length ?? 0} PR lines, every project &amp; department</span>
+              <b>Full report</b> <span style={{ color: "#6b6555" }}>· all {rows?.length ?? 0} PRs, every project &amp; department</span>
             </button>
             <button onClick={() => exportRows("filtered")} disabled={!shown.length} style={{ display: "block", width: "100%", textAlign: "left", padding: "11px 14px", borderRadius: 10, border: `1px solid ${GOLD}`, background: "#fdf6e8", cursor: "pointer" }}>
-              <b>Filtered data</b> <span style={{ color: "#6b6555" }}>· {shown.length} PR lines
+              <b>Filtered data</b> <span style={{ color: "#6b6555" }}>· {shown.length} PRs
                 ({[type, dept !== "All" ? dept : "all departments", from || to ? `${from ? showDate(from) : "start"} → ${to ? showDate(to) : "today"}` : "", q.trim() ? `"${q.trim()}"` : ""].filter(Boolean).join(" · ")})</span>
             </button>
             <div style={{ textAlign: "right", marginTop: 12 }}>
