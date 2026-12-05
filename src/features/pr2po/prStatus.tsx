@@ -92,7 +92,7 @@ export function buildMatrix(j: Journey): Step[] {
     else out.push({ group: G, label: "PR release", who: pl ? "SAP release strategy" : NO_LIVE, date: j.m.sap_released, st: j.reached.sap_released ? "done" : "wait" });
   }
   if (!skip.has("qms_created")) {
-    out.push({ group: "QMS PR", label: "QMS PR created", who: String(v?.EPR_No ? `QMS ${v.EPR_No}` : "QMS"), date: j.m.qms_created, st: j.reached.qms_created ? "done" : "wait" });
+    out.push({ group: "QMS PR", label: "QMS PR replicated", who: String(v?.EPR_No ? `QMS ${v.EPR_No}` : "QMS"), date: j.m.qms_created, st: j.reached.qms_created ? "done" : "wait" });
     const qs: [string, unknown, unknown][] = [["Validator 1", v?.Validator_One, v?.Validator_One_Date], ["Validator 2", v?.Validator_Two, v?.Validator_Two_Date],
       ["CP team", v?.CP_Team, v?.CP_Team_Date], ["Assignee", v?.PR_Assigners ?? v?.assignee_name, v?.Assignee_Team_Date]];
     qs.forEach(([l, who, d]) => { if (has(who) || pd(d) !== null) out.push({ group: "QMS PR", label: l, who: has(who) ? String(who) : "—", date: pd(d), st: pd(d) !== null ? "done" : "wait" }); });

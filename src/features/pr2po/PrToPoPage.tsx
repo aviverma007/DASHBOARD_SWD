@@ -73,7 +73,7 @@ export interface Stage { k: string; l: string; short: string; pend: string }
 export const STAGES: Stage[] = [
   { k: "sap_created", l: "SAP PR Created", short: "SAP PR", pend: "SAP PR Creation Pending" },
   { k: "sap_released", l: "SAP PR Approved", short: "SAP Appr", pend: "SAP PR Approval Pending" },
-  { k: "qms_created", l: "QMS PR Created", short: "QMS PR", pend: "QMS Replication Pending" },
+  { k: "qms_created", l: "QMS PR Replicated", short: "QMS PR", pend: "QMS Replication Pending" },
   { k: "qms_approved", l: "QMS PR Approved", short: "QMS Appr", pend: "QMS Approval Pending" },
   { k: "nfa_created", l: "NFA / Vendor Selection", short: "NFA", pend: "NFA Creation Pending" },
   { k: "nfa_approved", l: "NFA Approved", short: "NFA Appr", pend: "NFA Approval Pending" },
@@ -181,7 +181,8 @@ export function buildJourneys(data: { sap_pr: Rec[]; sap_po: Rec[]; vg: Rec[] })
   const seen = new Set<string>();
 
   const mkFromVg = (v: R, m: Journey["m"], reached: Journey["reached"]) => {
-    m.qms_created = pDate(v.PR_Created_Date) ?? pDate(v.PRN_Date);
+    // QMS PR date = when SAP replicated the PR into QMS (Replication_Date), not the QMS PR creation date
+    m.qms_created = pDate(v.Replication_Date) ?? pDate(v.PR_Created_Date) ?? pDate(v.PRN_Date);
     reached.qms_created = m.qms_created !== null;
     const prApproved = v.PRH_Status_Desc === "Approved";
     const qDates = [v.Validator_One_Date, v.Validator_Two_Date, v.CP_Team_Date, v.Assignee_Team_Date]
